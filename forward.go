@@ -1,0 +1,758 @@
+package lane
+
+import (
+	"context"
+	"crypto/tls"
+	"errors"
+	"io"
+	"log/slog"
+	"maps"
+	"math/rand/v2"
+	"net/http"
+	"net/http/httptrace"
+	"net/textproto"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+const copyBufferSize = 32 << 10
+
+// ServeHTTP routes a request and proxies it.
+func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	var rt *route
+	var refuse *proxyError
+	switch s := p.current.Load(); {
+	case s == nil:
+		refuse = errUnready
+	case r.Method == http.MethodConnect:
+		refuse = errConnect
+	case unsafePath(r.URL.Path):
+		refuse = errPath
+	default:
+		if rt = s.router.match(r); rt == nil {
+			refuse = errNoRoute
+		}
+	}
+	if p.opts.Observer != nil {
+		p.observe(w, r, rt, refuse)
+		return
+	}
+	if refuse != nil {
+		writeError(w, r, isGRPC(r.Header), refuse)
+		return
+	}
+	rt.handler.ServeHTTP(w, r)
+}
+
+func (p *Proxy) observe(w http.ResponseWriter, r *http.Request, rt *route, refuse *proxyError) {
+	start := time.Now()
+	o := &observation{ResponseWriter: w, result: Result{GRPC: isGRPC(r.Header), GRPCStatus: -1}}
+	if rt != nil {
+		o.result.Route = rt.cfg.Name
+	}
+	if done := p.opts.Observer.Observe(r, o.result.Route); done != nil {
+		defer func() {
+			if o.result.Status == 0 {
+				o.result.Status = http.StatusOK
+			}
+			o.result.Duration = time.Since(start)
+			done(o.result)
+		}()
+	}
+	if refuse != nil {
+		o.result.Error = refuse.kind
+		writeError(o, r, o.result.GRPC, refuse)
+		return
+	}
+	rt.handler.ServeHTTP(o, r.WithContext(context.WithValue(r.Context(), observationKey{}, o)))
+}
+
+// exchange is one request being proxied.
+type exchange struct {
+	p     *Proxy
+	rt    *route
+	c     *cluster
+	w     http.ResponseWriter
+	rc    *http.ResponseController
+	r     *http.Request
+	obs   *observation // nil without an Observer
+	start time.Time
+
+	grpc    bool
+	upgrade string
+
+	// ctx covers every attempt. cancel is nil when nothing can end the
+	// exchange before the client does.
+	ctx           context.Context
+	cancel        context.CancelCauseFunc
+	cancelAttempt context.CancelCauseFunc // of the attempt in use
+	timer, idle   *time.Timer
+	body          *requestBody
+	// unbind, for an upgrade, stops the client's departure from ending ctx.
+	unbind func() bool
+
+	trace   httptrace.ClientTrace
+	gotConn atomic.Bool
+	mu      sync.Mutex // guards w between RoundTrip and 1xx responses
+	waiting bool       // RoundTrip is running
+}
+
+// attemptResult is the outcome of one attempt: a response or a failure.
+type attemptResult struct {
+	res *http.Response
+	err *proxyError
+	ep  *endpoint
+}
+
+// serve is the handler of a route, inside its middleware.
+func (rt *route) serve(w http.ResponseWriter, r *http.Request) {
+	x := &exchange{p: rt.p, rt: rt, w: w, r: r, ctx: r.Context(), grpc: isGRPC(r.Header), obs: observationOf(r.Context())}
+	if r.ProtoMajor == 1 && hasToken(r.Header["Connection"], "upgrade") {
+		if up := r.Header.Get("Upgrade"); up != "" {
+			// Forwarding h2c would let a client tunnel requests past the
+			// routes, so it stays HTTP/1.1.
+			switch {
+			case !printable(up):
+				x.fail(errUpgrade)
+				return
+			case !hasToken(r.Header["Upgrade"], "h2c"):
+				x.upgrade = up
+			}
+		}
+	}
+	x.c = rt.pickCluster()
+	if x.obs != nil {
+		x.obs.result.Cluster = x.c.cfg.Name
+	}
+	if !x.c.acquire() {
+		x.fail(errOverflow)
+		return
+	}
+	defer x.c.release()
+	x.rc = http.NewResponseController(w)
+	defer x.end()
+	x.limit()
+	x.run()
+}
+
+func printable(s string) bool {
+	for i := range len(s) {
+		if s[i] < ' ' || s[i] > '~' {
+			return false
+		}
+	}
+	return true
+}
+
+// limit arms the time limits of the whole exchange.
+func (x *exchange) limit() {
+	cfg := &x.rt.cfg
+	limit := cfg.Timeout
+	if x.grpc || x.upgrade != "" {
+		limit = cfg.StreamTimeout
+	}
+	if x.grpc {
+		if t, ok := grpcTimeout(x.r.Header.Get("Grpc-Timeout")); ok && (limit == 0 || t < limit) {
+			limit = t
+		}
+	}
+	if limit == 0 && cfg.StreamTimeout == 0 && cfg.IdleTimeout == 0 && x.upgrade == "" {
+		return
+	}
+	x.start = time.Now()
+	parent := x.ctx
+	if x.upgrade != "" {
+		parent = context.WithoutCancel(parent)
+	}
+	ctx, cancel := context.WithCancelCause(parent)
+	x.ctx, x.cancel = ctx, cancel
+	if x.upgrade != "" {
+		x.unbind = context.AfterFunc(x.r.Context(), func() { cancel(errCanceled) })
+	}
+	if limit > 0 {
+		// Only Timeout says something about the endpoint: the deadline of a
+		// stream is the client's business.
+		cause := errTimeout
+		if x.grpc || x.upgrade != "" {
+			cause = errExpired
+		}
+		x.timer = time.AfterFunc(limit, func() { cancel(cause) })
+	}
+	if cfg.IdleTimeout > 0 {
+		x.idle = time.AfterFunc(cfg.IdleTimeout, func() { cancel(errExpired) })
+	}
+}
+
+// grpcTimeout parses a grpc-timeout header, such as "200m".
+func grpcTimeout(v string) (time.Duration, bool) {
+	if len(v) < 2 || len(v) > 9 {
+		return 0, false
+	}
+	var unit time.Duration
+	switch v[len(v)-1] {
+	case 'H':
+		unit = time.Hour
+	case 'M':
+		unit = time.Minute
+	case 'S':
+		unit = time.Second
+	case 'm':
+		unit = time.Millisecond
+	case 'u':
+		unit = time.Microsecond
+	case 'n':
+		unit = time.Nanosecond
+	default:
+		return 0, false
+	}
+	var n time.Duration
+	for i := range len(v) - 1 {
+		if v[i] < '0' || v[i] > '9' {
+			return 0, false
+		}
+		n = n*10 + time.Duration(v[i]-'0')
+	}
+	if n > time.Duration(1<<63-1)/unit {
+		return 0, false
+	}
+	return max(n*unit, 1), true
+}
+
+func (x *exchange) touch() {
+	if x.idle != nil {
+		x.idle.Reset(x.rt.cfg.IdleTimeout)
+	}
+}
+
+func (x *exchange) end() {
+	if x.timer != nil {
+		x.timer.Stop()
+	}
+	if x.idle != nil {
+		x.idle.Stop()
+	}
+	if x.cancelAttempt != nil {
+		x.cancelAttempt(nil)
+	}
+	if x.unbind != nil {
+		x.unbind()
+	}
+	if x.cancel != nil {
+		x.cancel(nil)
+	}
+	if x.body != nil {
+		// Closing an unread HTTP/1.1 body waits for the client, which may
+		// be waiting for this response.
+		if x.r.ProtoMajor == 1 && !x.body.drained() {
+			_ = x.rc.Flush()
+		}
+		x.body.finish()
+	}
+}
+
+// fail answers a request that the upstream did not.
+func (x *exchange) fail(e *proxyError) {
+	if x.obs != nil {
+		x.obs.result.Error = e.kind
+	}
+	writeError(x.w, x.r, x.grpc, e)
+}
+
+func idempotent(method string) bool {
+	switch method {
+	case http.MethodGet, http.MethodHead, http.MethodOptions, http.MethodTrace, http.MethodPut, http.MethodDelete:
+		return true
+	}
+	return false
+}
+
+// hashKey returns the consistent hashing key of the request.
+func (x *exchange) hashKey() (uint64, bool) {
+	lb := &x.c.cfg.LoadBalancing
+	if lb.Policy != RingHash {
+		return 0, false
+	}
+	if x.c.hashHeader != "" {
+		if v := x.r.Header[x.c.hashHeader]; len(v) > 0 && v[0] != "" {
+			return hashString(v[0]), true
+		}
+	}
+	if lb.HashCookie != "" {
+		if v, ok := cookieValue(x.r.Header, lb.HashCookie); ok && v != "" {
+			return hashString(v), true
+		}
+	}
+	if lb.HashClientIP {
+		return hashString(clientIP(x.r, x.p.opts.TrustedProxies)), true
+	}
+	return 0, false
+}
+
+// run picks endpoints and makes attempts until one is worth forwarding.
+func (x *exchange) run() {
+	r, rule := x.r, x.rt.retry
+	attempts := 1
+	repeatable := false
+	if rule != nil && x.upgrade == "" {
+		attempts = rule.attempts
+		repeatable = rule.anyMethod || idempotent(r.Method)
+		x.c.budget.Deposit()
+	}
+	if r.Body != nil && r.Body != http.NoBody && r.ContentLength != 0 {
+		record := 0
+		if repeatable && attempts > 1 && r.ContentLength <= int64(rule.bufferSize) {
+			record = rule.bufferSize
+		}
+		var touch func()
+		if x.idle != nil {
+			touch = x.touch
+		}
+		x.body = newRequestBody(r.Body, record, touch)
+		x.body.interruptible = r.ProtoMajor >= 2
+		// An HTTP/1.1 client cannot be interrupted, so it is read on the side
+		// when something may need the transport to stop waiting for it.
+		limited := x.cancel != nil || x.rt.cfg.ResponseHeaderTimeout > 0 || rule != nil && rule.perTry > 0
+		x.body.async = r.ProtoMajor == 1 && (limited || x.c.cfg.Protocol == H2 || x.c.cfg.Protocol == H2C)
+		if r.ProtoMajor == 1 {
+			// Let the response start while the body is still being sent.
+			_ = x.rc.EnableFullDuplex()
+		}
+	}
+	header := x.p.outboundHeader(r, x.upgrade)
+	x.rt.requestOp.apply(header)
+	x.trace = httptrace.ClientTrace{
+		GotConn:        func(httptrace.GotConnInfo) { x.gotConn.Store(true) },
+		Got1xxResponse: x.informational,
+	}
+
+	key, hasKey := x.hashKey()
+	var tried [maxAttempts]*endpoint
+	ep := x.c.pick(key, hasKey, nil)
+	if ep == nil {
+		x.fail(errNoUpstream)
+		return
+	}
+	var retries int
+	var cause ErrorKind
+	for {
+		tried[retries] = ep
+		if retries > 0 {
+			header = header.Clone()
+		}
+		a := x.attempt(ep, header)
+		if retries+1 < attempts && x.ctx.Err() == nil && x.retryable(a, repeatable) {
+			// Find another endpoint before giving up this answer.
+			if next := x.c.pick(key, hasKey, tried[:retries+1]); next != nil && x.c.budget.Withdraw() {
+				cause = NoError
+				if a.err != nil {
+					cause = a.err.kind
+				}
+				x.discard(a)
+				retries++
+				ep = next
+				if x.obs != nil {
+					x.obs.result.Retries, x.obs.result.RetryCause = retries, cause
+				}
+				if !x.pause(rule.backoff, retries) {
+					x.fail(x.ended())
+					return
+				}
+				continue
+			}
+		}
+		defer a.ep.inflight.Add(-1)
+		if x.obs != nil {
+			x.obs.result.Endpoint = a.ep.addr
+		}
+		if a.err != nil {
+			x.fail(a.err)
+			return
+		}
+		defer a.res.Body.Close()
+		if x.body != nil {
+			x.body.commit()
+		}
+		x.forward(a)
+		return
+	}
+}
+
+// ended explains why the exchange's context ended.
+func (x *exchange) ended() *proxyError {
+	if x.r.Context().Err() == nil {
+		if e, ok := context.Cause(x.ctx).(*proxyError); ok {
+			return e
+		}
+	}
+	return errCanceled
+}
+
+// pause waits before a retry, and reports false if the exchange ended.
+func (x *exchange) pause(base time.Duration, retry int) bool {
+	d := min(base<<(retry-1), 10*base)
+	d = d/2 + rand.N(d/2+1)
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+		return true
+	case <-x.ctx.Done():
+		return false
+	}
+}
+
+func (x *exchange) discard(a attemptResult) {
+	if a.res != nil {
+		_ = a.res.Body.Close()
+	}
+	if x.cancelAttempt != nil {
+		x.cancelAttempt(nil)
+		x.cancelAttempt = nil
+	}
+	a.ep.inflight.Add(-1)
+}
+
+// retryable reports whether another attempt may replace a.
+func (x *exchange) retryable(a attemptResult, repeatable bool) bool {
+	if x.body != nil && !x.body.replayable() {
+		return false
+	}
+	if a.err != nil {
+		switch a.err.kind {
+		case Connect, TLSError:
+			return true // the upstream saw nothing
+		case Timeout, Reset, ProtocolError:
+			return repeatable
+		}
+		return false
+	}
+	if !repeatable {
+		return false
+	}
+	rule := x.rt.retry
+	if x.grpc {
+		if status, ok := parseStatus(a.res.Header.Get("Grpc-Status")); ok {
+			return status < 32 && rule.codes&(1<<status) != 0
+		}
+	}
+	return slices.Contains(rule.statuses, a.res.StatusCode)
+}
+
+// attempt sends the request to ep once.
+func (x *exchange) attempt(ep *endpoint, header http.Header) attemptResult {
+	ep.inflight.Add(1)
+	rt, r := x.rt, x.r
+
+	ctx := x.ctx
+	limit := rt.cfg.ResponseHeaderTimeout
+	if rt.retry != nil && rt.retry.perTry > 0 && (limit == 0 || rt.retry.perTry < limit) {
+		limit = rt.retry.perTry
+	}
+	var headerTimer *time.Timer
+	if limit > 0 {
+		var cancel context.CancelCauseFunc
+		ctx, cancel = context.WithCancelCause(ctx)
+		x.cancelAttempt = cancel
+		headerTimer = time.AfterFunc(limit, func() { cancel(errTimeout) })
+	}
+	x.gotConn.Store(false)
+	out := r.WithContext(httptrace.WithClientTrace(ctx, &x.trace))
+	u := *r.URL
+	rt.rewritePath(&u)
+	u.Scheme, u.Host = x.c.scheme, ep.addr
+	out.URL, out.Header, out.RequestURI, out.Close, out.TransferEncoding = &u, header, "", false, nil
+	switch {
+	case rt.cfg.Rewrite.Host != "":
+		out.Host = rt.cfg.Rewrite.Host
+	case rt.cfg.Rewrite.EndpointHost:
+		out.Host = ""
+	}
+	out.Body, out.GetBody = nil, nil
+	var release func() bool
+	transport := x.c.transport
+	if x.upgrade != "" {
+		transport = x.c.upgrade
+	}
+	if x.body != nil {
+		body := x.body
+		sent := body.attempt()
+		out.Body = sent
+		if x.cancel != nil || headerTimer != nil {
+			// The HTTP/1.1 transport does not report a canceled request
+			// until its read of the body returns.
+			release = context.AfterFunc(ctx, func() { _ = sent.Close() })
+		}
+		if body.limit > 0 {
+			// Lets the transport resend after a GOAWAY or a stale
+			// connection.
+			out.GetBody = func() (io.ReadCloser, error) {
+				if !body.replayable() {
+					return nil, errAbandoned
+				}
+				return body.attempt(), nil
+			}
+		}
+	}
+
+	sent := time.Now()
+	x.setWaiting(true)
+	res, err := transport.RoundTrip(out)
+	x.setWaiting(false)
+	if release != nil {
+		release()
+	}
+	expired := headerTimer != nil && !headerTimer.Stop()
+	if err == nil && (expired || x.ctx.Err() != nil) {
+		_ = res.Body.Close()
+		err = context.Cause(ctx)
+		if err == nil {
+			err = errTimeout
+		}
+	}
+	elapsed := time.Since(sent)
+
+	if err != nil {
+		e := x.classify(ctx, err)
+		switch {
+		case e.kind == Canceled || e.kind == BadRequest || e == errExpired:
+		default:
+			x.c.record(ep, true)
+			ep.observe(elapsed, true)
+			x.p.logger.LogAttrs(r.Context(), slog.LevelDebug, "lane: upstream request failed",
+				slog.String("route", rt.cfg.Name), slog.String("endpoint", ep.addr), slog.Any("error", err))
+		}
+		return attemptResult{err: e, ep: ep}
+	}
+	failed := res.StatusCode >= 500 && res.StatusCode != http.StatusNotImplemented
+	final := failed
+	if x.grpc {
+		if status, ok := parseStatus(res.Header.Get("Grpc-Status")); ok {
+			failed, final = failed || grpcFailure(status), true
+		}
+	} else {
+		final = true
+	}
+	ep.observe(elapsed, failed)
+	if final {
+		// A gRPC call with a message to come is judged by its trailers.
+		x.c.record(ep, failed)
+	}
+	return attemptResult{res: res, ep: ep}
+}
+
+// grpcFailure reports whether a status points at the endpoint.
+func grpcFailure(status int) bool {
+	switch status {
+	case 2, 13, 14, 15: // UNKNOWN, INTERNAL, UNAVAILABLE, DATA_LOSS
+		return true
+	}
+	return false
+}
+
+func (x *exchange) classify(ctx context.Context, err error) *proxyError {
+	if x.r.Context().Err() != nil {
+		return errCanceled
+	}
+	if e, ok := context.Cause(ctx).(*proxyError); ok {
+		return e
+	}
+	if x.body != nil {
+		if src := x.body.sourceError(); src != nil {
+			if _, ok := errors.AsType[*http.MaxBytesError](src); ok {
+				return errTooLarge
+			}
+			return errBody
+		}
+	}
+	msg := err.Error()
+	if !x.gotConn.Load() {
+		_, verify := errors.AsType[*tls.CertificateVerificationError](err)
+		_, header := errors.AsType[tls.RecordHeaderError](err)
+		if verify || header || strings.Contains(msg, "tls: ") || strings.Contains(msg, "TLS handshake") {
+			return errTLS
+		}
+		return errDial
+	}
+	if strings.Contains(msg, "malformed") || strings.Contains(msg, "PROTOCOL_ERROR") {
+		return errProtocol
+	}
+	return errReset
+}
+
+func (x *exchange) setWaiting(v bool) {
+	x.mu.Lock()
+	x.waiting = v
+	x.mu.Unlock()
+}
+
+// informational forwards a 1xx response, such as 103 Early Hints. The server
+// sends 100 Continue itself once the body is read.
+func (x *exchange) informational(code int, header textproto.MIMEHeader) error {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	if !x.waiting || code == http.StatusContinue {
+		return nil
+	}
+	h := x.w.Header()
+	saved := h.Clone()
+	maps.Copy(h, header)
+	x.w.WriteHeader(code)
+	clear(h)
+	maps.Copy(h, saved)
+	return nil
+}
+
+func addHeaders(dst, src http.Header) {
+	for k, v := range src {
+		if prior := dst[k]; prior != nil {
+			v = append(prior, v...)
+		}
+		dst[k] = v
+	}
+}
+
+// forward writes the upstream's response to the client.
+func (x *exchange) forward(a attemptResult) {
+	res, w := a.res, x.w
+	if res.StatusCode == http.StatusSwitchingProtocols {
+		x.tunnel(a)
+		return
+	}
+	removeHopByHop(res.Header)
+	x.rt.respOp.apply(res.Header)
+
+	sse := isEventStream(res.Header)
+	if sse && !x.grpc {
+		x.becomeStream()
+	}
+	// The trailers-only form of a gRPC response ends with its headers.
+	trailersOnly := x.grpc && res.Header.Get("Grpc-Status") != ""
+
+	h := w.Header()
+	addHeaders(h, res.Header)
+	if _, ok := h["Content-Type"]; !ok {
+		h["Content-Type"] = nil // don't let the server guess one
+	}
+	announced := len(res.Trailer)
+	for k := range res.Trailer {
+		h.Add("Trailer", k)
+	}
+	// HTTP/1.1 carries trailers only after a chunked body, while an HTTP/2
+	// upstream may announce both them and a length.
+	chunk := announced > 0 && x.r.ProtoMajor == 1 && x.r.Method != http.MethodHead
+	if chunk {
+		h.Del("Content-Length")
+	}
+	w.WriteHeader(res.StatusCode)
+
+	flush := !trailersOnly && (x.grpc || sse || chunk || res.ContentLength < 0)
+	if flush {
+		_ = x.rc.Flush()
+	}
+	buf := x.p.buffers.Get(copyBufferSize)
+	defer x.p.buffers.Put(buf)
+	for {
+		n, rerr := res.Body.Read(*buf)
+		if n > 0 {
+			x.touch()
+			if _, err := w.Write((*buf)[:n]); err != nil {
+				if x.obs != nil {
+					x.obs.result.Error = Canceled
+				}
+				return
+			}
+			if flush {
+				_ = x.rc.Flush()
+			}
+		}
+		if rerr == io.EOF {
+			break
+		}
+		if rerr != nil {
+			x.broken(a.ep, rerr)
+			return
+		}
+	}
+
+	if len(res.Trailer) > 0 {
+		// Trailers need a chunked response, which a flush forces.
+		_ = x.rc.Flush()
+		for k, v := range res.Trailer {
+			if len(res.Trailer) != announced {
+				k = http.TrailerPrefix + k
+			}
+			h[k] = v
+		}
+	}
+	if x.grpc {
+		v := res.Trailer.Get("Grpc-Status")
+		if status, ok := parseStatus(v); ok {
+			if !trailersOnly && res.StatusCode < 500 {
+				x.c.record(a.ep, grpcFailure(status))
+			}
+			if x.obs != nil {
+				x.obs.status(v)
+			}
+		}
+	}
+}
+
+// broken ends a response whose upstream failed part way. A gRPC client gets a
+// status; any other sees the response cut short.
+func (x *exchange) broken(ep *endpoint, err error) {
+	e := errReset
+	switch {
+	case x.r.Context().Err() != nil:
+		e = errCanceled
+	case x.ctx.Err() != nil:
+		e = x.ended()
+	default:
+		x.c.record(ep, true)
+	}
+	if x.obs != nil {
+		x.obs.result.Error = e.kind
+	}
+	x.p.logger.LogAttrs(x.r.Context(), slog.LevelDebug, "lane: upstream response failed",
+		slog.String("route", x.rt.cfg.Name), slog.String("endpoint", ep.addr), slog.Any("error", err))
+	if x.grpc {
+		h := x.w.Header()
+		h.Set(http.TrailerPrefix+"Grpc-Status", strconv.Itoa(int(e.code)))
+		h.Set(http.TrailerPrefix+"Grpc-Message", grpcMessage(e.message))
+		if x.obs != nil {
+			x.obs.result.GRPCStatus = int(e.code)
+		}
+		return
+	}
+	if x.r.Context().Value(http.ServerContextKey) != nil {
+		panic(http.ErrAbortHandler)
+	}
+}
+
+func isEventStream(h http.Header) bool {
+	v := h["Content-Type"]
+	if len(v) == 0 {
+		return false
+	}
+	media, _, _ := strings.Cut(v[0], ";")
+	return strings.EqualFold(strings.TrimSpace(media), "text/event-stream")
+}
+
+// becomeStream swaps Timeout for StreamTimeout once the response turns out to
+// be a stream.
+func (x *exchange) becomeStream() {
+	if x.cancel == nil {
+		return
+	}
+	if x.timer != nil {
+		x.timer.Stop()
+		x.timer = nil
+	}
+	if d := x.rt.cfg.StreamTimeout; d > 0 {
+		cancel := x.cancel
+		x.timer = time.AfterFunc(d-time.Since(x.start), func() { cancel(errExpired) })
+	}
+}

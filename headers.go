@@ -1,0 +1,212 @@
+package lane
+
+import (
+	"net/http"
+	"net/netip"
+	"net/textproto"
+	"slices"
+	"strings"
+)
+
+// isHopByHop reports whether a header, in canonical form, is meant for one
+// connection only.
+func isHopByHop(name string) bool {
+	switch name {
+	case "Connection", "Proxy-Connection", "Keep-Alive", "Proxy-Authenticate", "Proxy-Authorization",
+		"Te", "Trailer", "Transfer-Encoding", "Upgrade", "Http2-Settings":
+		return true
+	}
+	return false
+}
+
+// hasToken reports whether a comma-separated header holds token.
+func hasToken(values []string, token string) bool {
+	for _, v := range values {
+		for part := range strings.SplitSeq(v, ",") {
+			if strings.EqualFold(textproto.TrimString(part), token) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// removeHopByHop deletes the hop-by-hop headers of h, including those its
+// Connection header names.
+func removeHopByHop(h http.Header) {
+	for _, f := range h["Connection"] {
+		for name := range strings.SplitSeq(f, ",") {
+			if name = textproto.TrimString(name); name != "" {
+				h.Del(name)
+			}
+		}
+	}
+	for name := range h {
+		if isHopByHop(name) {
+			delete(h, name)
+		}
+	}
+}
+
+// headerOp is a compiled HeaderRules.
+type headerOp struct {
+	remove   []string
+	set, add []headerValue
+}
+
+type headerValue struct {
+	name   string
+	values []string // capped, so that appending to it copies
+}
+
+func compileHeaders(h HeaderRules) *headerOp {
+	if len(h.Set)+len(h.Add)+len(h.Remove) == 0 {
+		return nil
+	}
+	op := &headerOp{}
+	for _, name := range h.Remove {
+		op.remove = append(op.remove, http.CanonicalHeaderKey(name))
+	}
+	for _, m := range []struct {
+		from map[string]string
+		to   *[]headerValue
+	}{{h.Set, &op.set}, {h.Add, &op.add}} {
+		for name, value := range m.from {
+			*m.to = append(*m.to, headerValue{http.CanonicalHeaderKey(name), []string{value}})
+		}
+		slices.SortFunc(*m.to, func(a, b headerValue) int { return strings.Compare(a.name, b.name) })
+	}
+	return op
+}
+
+func (op *headerOp) apply(h http.Header) {
+	if op == nil {
+		return
+	}
+	for _, name := range op.remove {
+		delete(h, name)
+	}
+	for _, v := range op.set {
+		h[v.name] = v.values
+	}
+	for _, v := range op.add {
+		h[v.name] = append(slices.Clip(h[v.name]), v.values...)
+	}
+}
+
+// trusted reports whether addr, an ip:port, is in one of the prefixes.
+func trusted(prefixes []netip.Prefix, ip string) bool {
+	if len(prefixes) == 0 {
+		return false
+	}
+	a, err := netip.ParseAddr(ip)
+	if err != nil {
+		return false
+	}
+	a = a.Unmap()
+	return slices.ContainsFunc(prefixes, func(p netip.Prefix) bool { return p.Contains(a) })
+}
+
+// remoteIP returns the host of an address, without allocating.
+func remoteIP(addr string) string {
+	i := strings.LastIndexByte(addr, ':')
+	if i < 0 {
+		return addr
+	}
+	return strings.TrimSuffix(strings.TrimPrefix(addr[:i], "["), "]")
+}
+
+// clientIP returns the client's address: the peer's, or behind trusted
+// proxies the rightmost X-Forwarded-For address that is not one of them.
+func clientIP(r *http.Request, prefixes []netip.Prefix) string {
+	ip := remoteIP(r.RemoteAddr)
+	if !trusted(prefixes, ip) {
+		return ip
+	}
+	values := r.Header["X-Forwarded-For"]
+	for _, rest := range slices.Backward(values) {
+		for rest != "" {
+			j := strings.LastIndexByte(rest, ',')
+			hop := strings.TrimSpace(rest[j+1:])
+			rest = rest[:max(j, 0)]
+			if _, err := netip.ParseAddr(hop); err != nil {
+				return ip
+			}
+			if ip = hop; !trusted(prefixes, ip) {
+				return ip
+			}
+		}
+	}
+	return ip
+}
+
+// cookieValue returns the value of the named cookie without allocating.
+func cookieValue(h http.Header, name string) (string, bool) {
+	for _, line := range h["Cookie"] {
+		for line != "" {
+			var part string
+			part, line, _ = strings.Cut(line, ";")
+			k, v, ok := strings.Cut(strings.TrimSpace(part), "=")
+			if ok && k == name {
+				return v, true
+			}
+		}
+	}
+	return "", false
+}
+
+var noUserAgent = []string{""}
+
+// outboundHeader returns the header sent upstream: the client's without
+// hop-by-hop headers, with the forwarding headers set.
+func (p *Proxy) outboundHeader(r *http.Request, upgrade string) http.Header {
+	in := r.Header
+	out := make(http.Header, len(in)+4)
+	connection := in["Connection"]
+	for name, values := range in {
+		if isHopByHop(name) || connection != nil && hasToken(connection, name) {
+			continue
+		}
+		out[name] = values
+	}
+	// gRPC requires Te: trailers end to end.
+	if hasToken(in["Te"], "trailers") {
+		out["Te"] = []string{"trailers"}
+	}
+	if upgrade != "" {
+		out["Connection"] = []string{"Upgrade"}
+		out["Upgrade"] = []string{upgrade}
+	}
+	if _, ok := out["User-Agent"]; !ok {
+		out["User-Agent"] = noUserAgent // keeps Go's own from being sent
+	}
+
+	ip := remoteIP(r.RemoteAddr)
+	believe := trusted(p.opts.TrustedProxies, ip)
+	if !believe {
+		delete(out, "Forwarded")
+		delete(out, "X-Forwarded-For")
+		delete(out, "X-Forwarded-Host")
+		delete(out, "X-Forwarded-Proto")
+		delete(out, "X-Real-Ip")
+	}
+	forwarded := ip
+	if prior := out["X-Forwarded-For"]; len(prior) > 0 {
+		forwarded = strings.Join(prior, ", ") + ", " + ip
+	}
+	// One backing array for the three values.
+	values := []string{forwarded, r.Host, "http"}
+	if r.TLS != nil {
+		values[2] = "https"
+	}
+	if ip != "" && ip != "@" {
+		out["X-Forwarded-For"] = values[0:1:1]
+	}
+	if len(out["X-Forwarded-Host"]) == 0 {
+		out["X-Forwarded-Host"] = values[1:2:2]
+	}
+	if len(out["X-Forwarded-Proto"]) == 0 {
+		out["X-Forwarded-Proto"] = values[2:3:3]
+	}
+	return out
+}

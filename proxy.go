@@ -1,0 +1,216 @@
+package lane
+
+import (
+	"context"
+	"crypto/tls"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"net/netip"
+	"reflect"
+	"slices"
+	"strconv"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/luminyra/conc"
+	"github.com/luminyra/disc"
+	"github.com/luminyra/veto"
+)
+
+// ErrClosed is returned by Apply after Close.
+var ErrClosed = errors.New("lane: proxy is closed")
+
+const defaultDiscoveryWait = 2 * time.Second
+
+// Options configures a [Proxy]. The zero value is valid.
+type Options struct {
+	// Discoverers are the sources of endpoints that clusters name in
+	// Discovery.Discoverer.
+	Discoverers map[string]disc.Discoverer
+	// TLS holds the client TLS configuration of clusters by cluster name,
+	// such as private roots or a client certificate. A cluster with an
+	// entry connects with TLS.
+	TLS map[string]*tls.Config
+	// Wrap, when set, wraps the handler of each route, at every Apply, to
+	// attach middleware such as authentication, rate limits or CORS; it can
+	// read route.Plugins. It may return next itself. An error fails the
+	// Apply. Since it runs again on each reload, keep state that must
+	// survive one, such as a rate limiter, outside the returned handler.
+	Wrap func(route Route, next http.Handler) (http.Handler, error)
+	// Observer, when set, is told of every request.
+	Observer Observer
+	// TrustedProxies are the peers whose X-Forwarded-For, X-Forwarded-Proto,
+	// X-Forwarded-Host and Forwarded headers are believed and extended.
+	// From other peers they are replaced.
+	TrustedProxies []netip.Prefix
+	// Logger receives health changes, ejections and discovery failures. The
+	// default is slog.Default.
+	Logger *slog.Logger
+	// DiscoveryWait is how long Apply waits for the first endpoints of a new
+	// discovered cluster before using it. The default is 2s; a negative
+	// value does not wait.
+	DiscoveryWait time.Duration
+}
+
+// Proxy is a layer 7 reverse proxy. It is an http.Handler, safe for
+// concurrent use. Create one with [New], give it its routes with
+// [Proxy.Apply], and [Proxy.Close] it when done.
+type Proxy struct {
+	opts    Options
+	logger  *slog.Logger
+	buffers conc.BufferPool
+	current atomic.Pointer[snapshot]
+
+	// ctx ends when the proxy closes, which ends upgraded connections.
+	ctx    context.Context
+	cancel context.CancelFunc
+	wg     sync.WaitGroup
+
+	mu     sync.Mutex // serializes Apply and Close
+	closed bool
+}
+
+// snapshot is one applied configuration.
+type snapshot struct {
+	router   *router
+	clusters map[string]*cluster
+}
+
+// New returns a Proxy with no routes, which answers 503 until the first
+// Apply.
+func New(opts Options) *Proxy {
+	p := &Proxy{opts: opts, logger: opts.Logger}
+	p.opts.TrustedProxies = slices.Clone(opts.TrustedProxies)
+	if p.logger == nil {
+		p.logger = slog.Default()
+	}
+	p.ctx, p.cancel = context.WithCancel(context.Background())
+	return p
+}
+
+// Apply validates cfg, builds it off the request path and switches to it
+// atomically. Requests in flight finish on the configuration they started
+// with. A cluster whose configuration is unchanged keeps its connections,
+// health and balancer state. On error the current configuration stays.
+func (p *Proxy) Apply(cfg Config) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed {
+		return ErrClosed
+	}
+	if err := cfg.Validate(); err != nil {
+		return fmt.Errorf("lane: invalid config: %w", err)
+	}
+	if err := p.checkOptions(cfg); err != nil {
+		return fmt.Errorf("lane: invalid config: %w", err)
+	}
+	var old map[string]*cluster
+	if s := p.current.Load(); s != nil {
+		old = s.clusters
+	}
+	next := &snapshot{clusters: make(map[string]*cluster, len(cfg.Clusters))}
+	var created []*cluster
+	for _, cc := range cfg.Clusters {
+		cc = cc.clone()
+		if prev := old[cc.Name]; prev != nil && reflect.DeepEqual(prev.cfg, cc) {
+			next.clusters[cc.Name] = prev
+			continue
+		}
+		var d disc.Discoverer
+		if cc.Discovery != nil {
+			d = p.opts.Discoverers[cc.Discovery.Discoverer]
+		}
+		c := newCluster(cc, p.opts.TLS[cc.Name], d, p.logger)
+		next.clusters[cc.Name] = c
+		created = append(created, c)
+	}
+	routes := make([]*route, len(cfg.Routes))
+	for i, rc := range cfg.Routes {
+		rt, err := p.newRoute(rc.clone(), next.clusters)
+		if err != nil {
+			for _, c := range created {
+				c.cancel()
+			}
+			return fmt.Errorf("lane: route %q: %w", rc.Name, err)
+		}
+		routes[i] = rt
+	}
+	next.router = newRouter(routes)
+
+	for _, c := range created {
+		c.run(old[c.cfg.Name])
+	}
+	p.awaitEndpoints(created)
+	p.current.Store(next)
+	for name, c := range old {
+		if next.clusters[name] != c {
+			p.retire(c)
+		}
+	}
+	return nil
+}
+
+// checkOptions reports the settings of cfg that the Options cannot serve.
+func (p *Proxy) checkOptions(cfg Config) error {
+	v := &validator{}
+	for i, c := range cfg.Clusters {
+		at := "clusters[" + strconv.Itoa(i) + "]"
+		if c.Discovery != nil && p.opts.Discoverers[c.Discovery.Discoverer] == nil {
+			v.add(at+".discovery.discoverer", "UNKNOWN", "names no discoverer in Options")
+		}
+		if c.Protocol == H2C && p.opts.TLS[c.Name] != nil {
+			v.add(at+".protocol", "CONFLICT", "h2c excludes the TLS configuration in Options")
+		}
+	}
+	if len(v.err.Violations) == 0 {
+		return nil
+	}
+	return &veto.Error{Violations: v.err.Violations, Omitted: v.err.Omitted}
+}
+
+// awaitEndpoints waits until new clusters know their endpoints, so that a
+// reload does not leave a moment with none.
+func (p *Proxy) awaitEndpoints(created []*cluster) {
+	wait := orDefault(p.opts.DiscoveryWait, defaultDiscoveryWait)
+	if wait < 0 {
+		return
+	}
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	for _, c := range created {
+		select {
+		case <-c.ready:
+		case <-timer.C:
+			p.logger.Warn("lane: no endpoints discovered yet", slog.String("cluster", c.cfg.Name))
+			return
+		}
+	}
+}
+
+func (p *Proxy) retire(c *cluster) {
+	c.retire()
+	p.wg.Go(c.drain)
+}
+
+// Close stops discovery and health checks, ends upgraded connections and
+// closes idle upstream connections. Requests in flight finish; requests that
+// arrive afterwards get 503. Shut down the server that calls the Proxy first.
+func (p *Proxy) Close() error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed {
+		return nil
+	}
+	p.closed = true
+	p.cancel()
+	if s := p.current.Swap(nil); s != nil {
+		for _, c := range s.clusters {
+			p.retire(c)
+		}
+	}
+	p.wg.Wait()
+	return nil
+}
