@@ -37,9 +37,40 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			refuse = errNoRoute
 		}
 	}
+	p.dispatch(w, r, rt, refuse)
+}
+
+// ServeRoute proxies a request through the internal route of that name,
+// whatever its host and path. It is how a handler that makes requests of its
+// own, such as a transcoder, reaches a cluster with the load balancing,
+// retries and limits of a route. A name that no internal route has is answered
+// like a request that matches nothing.
+func (p *Proxy) ServeRoute(w http.ResponseWriter, r *http.Request, name string) {
+	var rt *route
+	var refuse *proxyError
+	switch s := p.current.Load(); {
+	case s == nil:
+		refuse = errUnready
+	case unsafePath(r.URL.Path):
+		refuse = errPath
+	default:
+		if rt = s.internal[name]; rt == nil {
+			refuse = errNoRoute
+		}
+	}
+	p.dispatch(w, r, rt, refuse)
+}
+
+// dispatch serves a request with the route found for it, or refuses it.
+func (p *Proxy) dispatch(w http.ResponseWriter, r *http.Request, rt *route, refuse *proxyError) {
 	if p.opts.Observer != nil {
 		p.observe(w, r, rt, refuse)
 		return
+	}
+	// A request made while serving another one must not report into the
+	// observation of that one.
+	if observationOf(r.Context()) != nil {
+		r = r.WithContext(context.WithValue(r.Context(), observationKey{}, (*observation)(nil)))
 	}
 	if refuse != nil {
 		p.writeError(w, r, isGRPC(r.Header), refuse)

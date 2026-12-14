@@ -75,6 +75,9 @@ func (v *validator) count(field string, n int) {
 }
 
 func (v *validator) route(at string, r *Route, clusters map[string]bool) {
+	if m := r.Match; r.Internal && (len(m.Hosts)+len(m.Methods)+len(m.Headers) > 0 || m.Path != "" || m.Prefix != "") {
+		v.add(at+".match", "CONFLICT", "an internal route matches no requests")
+	}
 	for i, h := range r.Match.Hosts {
 		name := strings.TrimPrefix(h, "*.")
 		if name == "" || strings.ContainsAny(name, "*/ ") || hasPort(name) {

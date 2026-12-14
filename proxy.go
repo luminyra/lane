@@ -84,6 +84,7 @@ type Proxy struct {
 // snapshot is one applied configuration.
 type snapshot struct {
 	router   *router
+	internal map[string]*route // the internal routes, by name
 	clusters map[string]*cluster
 }
 
@@ -119,7 +120,7 @@ func (p *Proxy) Apply(cfg Config) error {
 	if s := p.current.Load(); s != nil {
 		old = s.clusters
 	}
-	next := &snapshot{clusters: make(map[string]*cluster, len(cfg.Clusters))}
+	next := &snapshot{clusters: make(map[string]*cluster, len(cfg.Clusters)), internal: map[string]*route{}}
 	var created []*cluster
 	for _, cc := range cfg.Clusters {
 		cc = cc.clone()
@@ -135,8 +136,8 @@ func (p *Proxy) Apply(cfg Config) error {
 		next.clusters[cc.Name] = c
 		created = append(created, c)
 	}
-	routes := make([]*route, len(cfg.Routes))
-	for i, rc := range cfg.Routes {
+	routes := make([]*route, 0, len(cfg.Routes))
+	for _, rc := range cfg.Routes {
 		rt, err := p.newRoute(rc.clone(), next.clusters)
 		if err != nil {
 			for _, c := range created {
@@ -144,7 +145,11 @@ func (p *Proxy) Apply(cfg Config) error {
 			}
 			return fmt.Errorf("lane: route %q: %w", rc.Name, err)
 		}
-		routes[i] = rt
+		if rc.Internal {
+			next.internal[rc.Name] = rt
+			continue
+		}
+		routes = append(routes, rt)
 	}
 	next.router = newRouter(routes)
 

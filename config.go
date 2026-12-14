@@ -25,6 +25,9 @@ type Route struct {
 	// higher priority is tried first. The default is 0.
 	Priority int   `yaml:"priority" json:"priority"`
 	Match    Match `yaml:"match" json:"match"`
+	// Internal keeps the route from matching requests: only
+	// [Proxy.ServeRoute] reaches it, by name. An internal route has no Match.
+	Internal bool `yaml:"internal" json:"internal"`
 
 	// Cluster names the cluster that serves the route.
 	Cluster string `yaml:"cluster" json:"cluster"`
