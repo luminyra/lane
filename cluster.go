@@ -24,6 +24,7 @@ type cluster struct {
 	// transport speaks the cluster's protocol. upgrade is an HTTP/1.1
 	// transport for protocol upgrades, the same one for an http1 cluster.
 	transport, upgrade *http.Transport
+	tlsConfig          *tls.Config // nil without TLS
 	logger             *slog.Logger
 	budget             *resil.RetryBudget
 	detector           *resil.OutlierDetector[*endpoint]
@@ -99,6 +100,7 @@ func newCluster(cfg Cluster, tlsConfig *tls.Config, discoverer disc.Discoverer, 
 			tlsConfig.ServerName = cfg.ServerName
 		}
 	}
+	c.tlsConfig = tlsConfig
 	var protocols http.Protocols
 	switch cfg.Protocol {
 	case H2:
