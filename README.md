@@ -1,3 +1,5 @@
+<img align="right" src="https://images.luminyra.dev/luminyra/github/lane/logo.webp?v=1" alt="A brass railway switch with a teal lever and a coral knob." width="96" height="96">
+
 # lane
 
 [![Go Reference](https://pkg.go.dev/badge/github.com/luminyra/lane.svg)](https://pkg.go.dev/github.com/luminyra/lane)
@@ -13,6 +15,8 @@ lane is the layer 7 reverse-proxy core of an API gateway. It takes a table of ro
 - **Resilience.** Active HTTP and gRPC health checks, outlier ejection, retries within a budget, per-route timeouts and per-cluster request limits.
 - **Hot reload.** `Apply` swaps configurations atomically and keeps the pools, health and balancer state of clusters that did not change.
 - **Only the standard library and other Luminyra libraries.**
+
+<p align="center"><img src="https://images.luminyra.dev/luminyra/github/lane/cover.webp?v=1" alt="A lever directs a single brass track onto one of two branches on a walnut base." width="640"></p>
 
 ## When to use it
 
@@ -161,6 +165,8 @@ Protocol `h2`, or `tls: true`, connects with TLS against the system roots. For p
 `Options.Observer` is called for every request, with the route, cluster, endpoint, status or gRPC code, error kind and retries, for your metrics and access logs. `Error` uses the names of the proxy metrics of [obs](https://github.com/luminyra/obs)/telemetry. `Proxy.Status` lists clusters and endpoints with health, ejection and requests in flight, for an administration API.
 
 ## How it works
+
+<p align="center"><a href="https://images.luminyra.dev/luminyra/github/lane/demo.webp?v=1"><img src="https://images.luminyra.dev/luminyra/github/lane/demo.webp?v=1" alt="lane matches the URL path, selects a cluster and forwards the request to a healthy endpoint." width="760"></a></p>
 
 ### Route precedence
 
