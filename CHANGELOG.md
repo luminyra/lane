@@ -6,6 +6,10 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-14
+
+Released as `v0.2.0`.
+
 ### Added
 
 - `Route.Internal` and `Proxy.ServeRoute`: routes that match no request and are

@@ -148,6 +148,12 @@ split:
   - {cluster: users-canary, weight: 5}
 ```
 
+Each request draws its share anew. `split_by` keeps the requests that share a value on one share, so a user does not move between versions; requests without the value are still drawn at random:
+
+```yaml
+split_by: {cookie: sid}   # or {header: x-user-id}, or {client_ip: true}
+```
+
 ### Keep a client on one endpoint
 
 ```yaml
@@ -159,6 +165,14 @@ The first key present in the request is used. The ring depends only on endpoint 
 ### Connect with TLS
 
 Protocol `h2`, or `tls: true`, connects with TLS against the system roots. For private roots or client certificates, give a `*tls.Config` by cluster name in `Options.TLS`. Endpoints found by address usually also need `server_name`.
+
+### Send your own requests through a route
+
+A route with `internal: true` and no `match` serves no client. `Proxy.ServeRoute(w, r, name)` sends a request of your own through it, such as the call a transcoder makes, with the route's balancing, retries, limits and observation.
+
+### Forward what is not HTTP
+
+`Proxy.Dial(ctx, cluster, key)` returns a connection to an endpoint of a cluster, chosen by its balancer and using its TLS. It tries another endpoint when one refuses, and counts towards `max_requests` until closed. Health checks speak HTTP or gRPC, so rely on outlier ejection for other protocols.
 
 ### Observe requests and endpoints
 
