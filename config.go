@@ -33,6 +33,10 @@ type Route struct {
 	Cluster string `yaml:"cluster" json:"cluster"`
 	// Split divides the route's requests among clusters by weight.
 	Split []WeightedCluster `yaml:"split" json:"split"`
+	// SplitBy, when set, keeps the requests that share a value on the same
+	// share of Split, so that a user stays on one version of a service.
+	// Requests without the value are divided at random.
+	SplitBy *SplitKey `yaml:"split_by" json:"split_by"`
 
 	Rewrite         Rewrite     `yaml:"rewrite" json:"rewrite"`
 	RequestHeaders  HeaderRules `yaml:"request_headers" json:"request_headers"`
@@ -96,6 +100,16 @@ type WeightedCluster struct {
 	Cluster string `yaml:"cluster" json:"cluster"`
 	// Weight is the cluster's share. Zero sends it no traffic.
 	Weight uint32 `yaml:"weight" json:"weight"`
+}
+
+// SplitKey names what keeps a request on its share of a split. Exactly one of
+// its fields is set.
+type SplitKey struct {
+	// Header and Cookie name a request header or cookie.
+	Header string `yaml:"header" json:"header"`
+	Cookie string `yaml:"cookie" json:"cookie"`
+	// ClientIP uses the client's address, as Options.TrustedProxies tells it.
+	ClientIP bool `yaml:"client_ip" json:"client_ip"`
 }
 
 // Rewrite changes a request before it is forwarded.
@@ -312,6 +326,10 @@ func (r Route) clone() Route {
 	r.Match.Methods = slices.Clone(r.Match.Methods)
 	r.Match.Headers = slices.Clone(r.Match.Headers)
 	r.Split = slices.Clone(r.Split)
+	if r.SplitBy != nil {
+		by := *r.SplitBy
+		r.SplitBy = &by
+	}
 	r.RequestHeaders = r.RequestHeaders.clone()
 	r.ResponseHeaders = r.ResponseHeaders.clone()
 	if r.Retry != nil {

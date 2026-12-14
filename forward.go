@@ -155,7 +155,7 @@ func (rt *route) serve(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	x.c = rt.pickCluster()
+	x.c = rt.pickCluster(r)
 	if x.obs != nil {
 		x.obs.result.Cluster = x.c.cfg.Name
 	}

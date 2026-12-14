@@ -103,13 +103,37 @@ func (p *Proxy) newRoute(cfg Route, clusters map[string]*cluster) (*route, error
 	return rt, nil
 }
 
-func (rt *route) pickCluster() *cluster {
+func (rt *route) pickCluster(r *http.Request) *cluster {
 	if len(rt.targets) == 1 {
 		return rt.targets[0].cluster
 	}
-	n := rand.Uint64N(rt.total)
+	var n uint64
+	if key, ok := rt.splitKey(r); ok {
+		// The name keeps two routes from putting the same users on their
+		// small shares.
+		n = hashString(rt.cfg.Name+"\x00"+key) % rt.total
+	} else {
+		n = rand.Uint64N(rt.total)
+	}
 	i, _ := slices.BinarySearchFunc(rt.targets, n+1, func(t target, n uint64) int { return cmp.Compare(t.upto, n) })
 	return rt.targets[i].cluster
+}
+
+// splitKey returns the value that keeps r on its share of the split.
+func (rt *route) splitKey(r *http.Request) (string, bool) {
+	switch by := rt.cfg.SplitBy; {
+	case by == nil:
+	case by.Header != "":
+		v := r.Header.Get(by.Header)
+		return v, v != ""
+	case by.Cookie != "":
+		v, ok := cookieValue(r.Header, by.Cookie)
+		return v, ok && v != ""
+	case by.ClientIP:
+		v := clientIP(r, rt.p.opts.TrustedProxies)
+		return v, v != ""
+	}
+	return "", false
 }
 
 // rewritePath replaces the matched part of the path of u, which starts as a

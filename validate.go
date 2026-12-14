@@ -75,6 +75,20 @@ func (v *validator) count(field string, n int) {
 }
 
 func (v *validator) route(at string, r *Route, clusters map[string]bool) {
+	if by := r.SplitBy; by != nil {
+		set := 0
+		for _, ok := range []bool{by.Header != "", by.Cookie != "", by.ClientIP} {
+			if ok {
+				set++
+			}
+		}
+		switch {
+		case len(r.Split) == 0:
+			v.add(at+".split_by", "CONFLICT", "needs split")
+		case set != 1:
+			v.add(at+".split_by", "INVALID_FORMAT", "needs exactly one of header, cookie and client_ip")
+		}
+	}
 	if m := r.Match; r.Internal && (len(m.Hosts)+len(m.Methods)+len(m.Headers) > 0 || m.Path != "" || m.Prefix != "") {
 		v.add(at+".match", "CONFLICT", "an internal route matches no requests")
 	}

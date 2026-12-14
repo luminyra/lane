@@ -10,6 +10,8 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - `Route.Internal` and `Proxy.ServeRoute`: routes that match no request and are
   reached by name, for handlers that make requests of their own.
+- `Route.SplitBy`: a header, cookie or the client address keeps a request on
+  the same share of a split.
 
 ## [0.1.0] - 2026-12-14
 
