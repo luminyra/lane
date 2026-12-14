@@ -221,6 +221,8 @@ Errors the proxy makes are `application/problem+json`, or for gRPC a trailers-on
 | Cannot connect, TLS, reset, invalid response | 502 | `UNAVAILABLE` |
 | Time limit | 504 | `DEADLINE_EXCEEDED` |
 
+Their messages are English. `Options.ErrorMessage` chooses another, such as by `Accept-Language`, from a reason such as `NO_ROUTE` or `UPSTREAM_TIMEOUT`; `ErrorMessages` lists the reasons with their English text. Status and code stay.
+
 If the upstream fails after the response has started, a gRPC client gets the status in trailers, and any other client's connection or stream is aborted so that the response does not look complete.
 
 ### Forwarding
@@ -266,7 +268,8 @@ lane was 2–5% slower in the parallel runs and 2% faster in the serial one: rou
 | `Proxy.ServeHTTP` | Routes and proxies a request |
 | `Proxy.Status` | Clusters and endpoints with their state |
 | `Proxy.Close` | Stops background work and ends upgraded connections |
-| `Options` | Discoverers, TLS, `Wrap`, `Observer`, trusted proxies, logger |
+| `Options` | Discoverers, TLS, `Wrap`, `Observer`, trusted proxies, `ErrorMessage`, logger |
+| `ErrorMessages` | The reasons and English messages of the proxy's own responses |
 | `Config`, `Route`, `Cluster` | The routing table and upstreams; `Config.Validate` |
 | `Match`, `HeaderMatch`, `WeightedCluster`, `Rewrite`, `HeaderRules` | Parts of a route |
 | `RetryPolicy` | Retries of a route |

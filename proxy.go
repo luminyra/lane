@@ -46,6 +46,14 @@ type Options struct {
 	// X-Forwarded-Host and Forwarded headers are believed and extended.
 	// From other peers they are replaced.
 	TrustedProxies []netip.Prefix
+	// ErrorMessage, when set, chooses what the client is told about a
+	// response the proxy makes itself, such as in the language the request
+	// asks for. reason names the failure, such as "NO_ROUTE" or
+	// "UPSTREAM_TIMEOUT", and message is the English text, which it returns
+	// to keep. The result is the detail of the problem, or the grpc-message
+	// of a gRPC call; status and code do not change. It is not called for
+	// responses of an upstream. [ErrorMessages] lists the reasons.
+	ErrorMessage func(r *http.Request, reason, message string) string
 	// Logger receives health changes, ejections and discovery failures. The
 	// default is slog.Default.
 	Logger *slog.Logger

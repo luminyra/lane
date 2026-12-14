@@ -42,7 +42,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if refuse != nil {
-		writeError(w, r, isGRPC(r.Header), refuse)
+		p.writeError(w, r, isGRPC(r.Header), refuse)
 		return
 	}
 	rt.handler.ServeHTTP(w, r)
@@ -65,7 +65,7 @@ func (p *Proxy) observe(w http.ResponseWriter, r *http.Request, rt *route, refus
 	}
 	if refuse != nil {
 		o.result.Error = refuse.kind
-		writeError(o, r, o.result.GRPC, refuse)
+		p.writeError(o, r, o.result.GRPC, refuse)
 		return
 	}
 	rt.handler.ServeHTTP(o, r.WithContext(context.WithValue(r.Context(), observationKey{}, o)))
@@ -259,7 +259,7 @@ func (x *exchange) fail(e *proxyError) {
 	if x.obs != nil {
 		x.obs.result.Error = e.kind
 	}
-	writeError(x.w, x.r, x.grpc, e)
+	x.p.writeError(x.w, x.r, x.grpc, e)
 }
 
 func idempotent(method string) bool {
@@ -721,7 +721,7 @@ func (x *exchange) broken(ep *endpoint, err error) {
 	if x.grpc {
 		h := x.w.Header()
 		h.Set(http.TrailerPrefix+"Grpc-Status", strconv.Itoa(int(e.code)))
-		h.Set(http.TrailerPrefix+"Grpc-Message", grpcMessage(e.message))
+		h.Set(http.TrailerPrefix+"Grpc-Message", grpcMessage(x.p.errorMessage(x.r, e)))
 		if x.obs != nil {
 			x.obs.result.GRPCStatus = int(e.code)
 		}

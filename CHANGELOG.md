@@ -20,3 +20,4 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Active HTTP and gRPC health checks, outlier ejection, panic threshold,
   retries with replayed bodies and a retry budget, time limits and a
   per-cluster request limit.
+- `Options.ErrorMessage` chooses what the client is told about the responses the proxy makes itself, such as in its language; `ErrorMessages` lists their reasons.
