@@ -1,4 +1,4 @@
-<img align="right" src="https://images.luminyra.dev/luminyra/github/lane/logo.webp?v=1" alt="A brass railway switch with a teal lever and a coral knob." width="96" height="96">
+<img align="right" src="https://images.luminyra.dev/luminyra/github/lane/logo-v4.webp" alt="A fork in a road." width="96" height="96">
 
 # lane
 
@@ -16,7 +16,7 @@ lane is the layer 7 reverse-proxy core of an API gateway. It takes a table of ro
 - **Hot reload.** `Apply` swaps configurations atomically and keeps the pools, health and balancer state of clusters that did not change.
 - **Only the standard library and other Luminyra libraries.**
 
-<p align="center"><img src="https://images.luminyra.dev/luminyra/github/lane/cover.webp?v=1" alt="A lever directs a single brass track onto one of two branches on a walnut base." width="640"></p>
+<p align="center"><img src="https://images.luminyra.dev/luminyra/github/lane/cover-v4.webp" alt="A red car takes one branch of a fork in the road." width="640"></p>
 
 ## When to use it
 
@@ -180,7 +180,7 @@ A route with `internal: true` and no `match` serves no client. `Proxy.ServeRoute
 
 ## How it works
 
-<p align="center"><a href="https://images.luminyra.dev/luminyra/github/lane/demo.webp?v=1"><img src="https://images.luminyra.dev/luminyra/github/lane/demo.webp?v=1" alt="lane matches the URL path, selects a cluster and forwards the request to a healthy endpoint." width="760"></a></p>
+<p align="center"><a href="https://images.luminyra.dev/luminyra/github/lane/demo-v4.webp"><img src="https://images.luminyra.dev/luminyra/github/lane/demo-v4.webp" alt="The /orders route forwards GET /orders/7 to a healthy endpoint and skips an unhealthy one." width="760"></a></p>
 
 ### Route precedence
 
