@@ -93,25 +93,26 @@ func main() {
 
 ## Common tasks
 
-### Load the configuration from YAML
+### Load the configuration from TOML
 
-`Config` has `yaml` and `json` tags, and its `Validate` method reports every problem at once as a `*veto.Error` with paths such as `routes[2].match.prefix`, so [conf](https://github.com/luminyra/conf) can load it with the YAML package of your choice.
+`Config` has `toml` and `json` tags, and its `Validate` method reports every problem at once as a `*veto.Error` with paths such as `routes[2].match.prefix`, so [conf](https://github.com/luminyra/conf) can load it with [codec/toml](https://github.com/luminyra/codec) or another decoder.
 
-```yaml
-clusters:
-  - name: users
-    protocol: h2c
-    discovery: {discoverer: k8s, service: users}
-    load_balancing: {policy: least_request}
-    health_check: {type: grpc, interval: 5s}
-    outlier: {consecutive_failures: 5}
-routes:
-  - name: users
-    match: {hosts: [api.example.com], prefix: /users.v1.Users}
-    cluster: users
-    stream_timeout: 1h
-    retry: {attempts: 3, per_try_timeout: 2s, allow_non_idempotent: true}
-    plugins: {auth: jwt}
+```toml
+[[clusters]]
+name = "users"
+protocol = "h2c"
+discovery = {discoverer = "k8s", service = "users"}
+load_balancing = {policy = "least_request"}
+health_check = {type = "grpc", interval = "5s"}
+outlier = {consecutive_failures = 5}
+
+[[routes]]
+name = "users"
+match = {hosts = ["api.example.com"], prefix = "/users.v1.Users"}
+cluster = "users"
+stream_timeout = "1h"
+retry = {attempts = 3, per_try_timeout = "2s", allow_non_idempotent = true}
+plugins = {auth = "jwt"}
 ```
 
 Reload by calling `Apply` again. An invalid configuration returns an error and leaves the current one in place.
@@ -143,16 +144,14 @@ Wrap: func(route lane.Route, next http.Handler) (http.Handler, error) {
 
 A route with more header matchers than another of the same pattern wins, so a header canary is one more route. A percentage canary is a split:
 
-```yaml
-split:
-  - {cluster: users, weight: 95}
-  - {cluster: users-canary, weight: 5}
+```toml
+split = [{cluster = "users", weight = 95}, {cluster = "users-canary", weight = 5}]
 ```
 
 Each request draws its share anew. `split_by` keeps the requests that share a value on one share, so a user does not move between versions; requests without the value are still drawn at random:
 
-```yaml
-split_by: {cookie: sid}   # or {header: x-user-id}, or {client_ip: true}
+```toml
+split_by = {cookie = "sid"} # or {header = "x-user-id"}, or {client_ip = true}
 ```
 
 Middleware can also choose the cluster itself, from what a route cannot match on, such as who the caller is once it has been authenticated. `lane.WithCluster(ctx, name)` sends the request to that cluster instead of the route's cluster or split; the route's rewrites, header rules, timeouts and retries still apply. The choice carries over to internal routes reached with `ServeRoute` and a request of that context, so a transcoder's calls follow it, and a name that no cluster has is ignored:
@@ -172,8 +171,8 @@ The cluster must be in the configuration, though no route needs to name it. `Res
 
 ### Keep a client on one endpoint
 
-```yaml
-load_balancing: {policy: ring_hash, hash_header: x-user-id, hash_cookie: sid, hash_client_ip: true}
+```toml
+load_balancing = {policy = "ring_hash", hash_header = "x-user-id", hash_cookie = "sid", hash_client_ip = true}
 ```
 
 The first key present in the request is used. The ring depends only on endpoint addresses and weights, so gateway replicas agree, and losing an endpoint moves only its own keys.

@@ -6,6 +6,14 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-16
+
+Released as `v0.6.0`.
+
+### Changed
+
+- `Config` carries `toml` tags instead of `yaml` tags, and validation errors name settings by their TOML keys. The README examples use TOML. Requires disc v0.4.0.
+
 ## [0.5.0] - 2026-12-15
 
 Released as `v0.5.0`.

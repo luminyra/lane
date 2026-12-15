@@ -15,7 +15,7 @@ import (
 const maxAttempts = 8
 
 // Validate reports every invalid setting at once as a *veto.Error whose
-// violations name fields by their YAML keys, such as
+// violations name fields by their TOML keys, such as
 // "routes[2].match.prefix". [Proxy.Apply] calls it, and additionally checks
 // what only the Proxy knows, such as discoverer names.
 func (c Config) Validate() error {
