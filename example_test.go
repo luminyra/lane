@@ -1,12 +1,17 @@
 package lane_test
 
 import (
+	"bufio"
+	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
+	"time"
 
 	"github.com/luminyra/lane"
 	"github.com/luminyra/veto"
@@ -109,4 +114,74 @@ func ExampleOptions_wrap() {
 	// Output:
 	// 401 missing key
 	// 200 admin got /stats
+}
+
+func ExampleForwarder() {
+	// Two providers of a model: the first is rate limited, the second
+	// answers with a stream that the gateway translates as it relays it.
+	limited := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Retry-After", "30")
+		http.Error(w, `{"error":"rate limited"}`, http.StatusTooManyRequests)
+	}))
+	defer limited.Close()
+	streaming := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, "data: hello\n\ndata: world\n\n")
+	}))
+	defer streaming.Close()
+
+	providers := []string{limited.URL, streaming.URL}
+	body := []byte(`{"model":"m","stream":true}`)
+	var f lane.Forwarder
+	gateway := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		a, err := f.Forward(w, r, lane.Plan{
+			Next: func(ctx context.Context, n int) (*lane.Attempt, error) {
+				if n > len(providers) {
+					return nil, nil
+				}
+				req, err := http.NewRequestWithContext(ctx, http.MethodPost, providers[n-1], bytes.NewReader(body))
+				if err != nil {
+					return nil, err
+				}
+				req.Header.Set("Authorization", "Bearer key-of-provider")
+				return &lane.Attempt{Request: req, Target: n}, nil
+			},
+			Judge: func(a *lane.Attempt) lane.Verdict {
+				if a.Response != nil && a.Response.StatusCode == http.StatusTooManyRequests {
+					d, _ := lane.RetryAfter(a.Response.Header, time.Now())
+					fmt.Printf("provider %d cools down for %v\n", a.Target, d)
+					return lane.Retry
+				}
+				return lane.DefaultJudge(a)
+			},
+			// Translate each event as it arrives; here, to upper case.
+			Relay: func(w http.ResponseWriter, a *lane.Attempt) error {
+				w.Header().Set("Content-Type", "text/event-stream")
+				w.WriteHeader(http.StatusOK)
+				events := bufio.NewScanner(a.Response.Body)
+				for events.Scan() {
+					if data, ok := strings.CutPrefix(events.Text(), "data: "); ok {
+						fmt.Fprintf(w, "data: %s\n\n", strings.ToUpper(data))
+						w.(http.Flusher).Flush()
+					}
+				}
+				return events.Err()
+			},
+		})
+		if errors.Is(err, lane.ErrUnanswered) {
+			http.Error(w, "no provider answered", http.StatusBadGateway)
+			return
+		}
+		fmt.Printf("provider %d answered\n", a.Target)
+	})
+
+	w := httptest.NewRecorder()
+	gateway.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil))
+	fmt.Print(w.Body.String())
+	// Output:
+	// provider 1 cools down for 30s
+	// provider 2 answered
+	// data: HELLO
+	//
+	// data: WORLD
 }
