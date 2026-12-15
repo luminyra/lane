@@ -617,7 +617,19 @@ func ExampleForwarder() {
 				}
 				return DefaultJudge(a)
 			},
-			Relay: shout,
+			// Translate each event as it arrives; here, to upper case.
+			Relay: func(w http.ResponseWriter, a *Attempt) error {
+				w.Header().Set("Content-Type", "text/event-stream")
+				w.WriteHeader(http.StatusOK)
+				events := bufio.NewScanner(a.Response.Body)
+				for events.Scan() {
+					if data, ok := strings.CutPrefix(events.Text(), "data: "); ok {
+						fmt.Fprintf(w, "data: %s\n\n", strings.ToUpper(data))
+						w.(http.Flusher).Flush()
+					}
+				}
+				return events.Err()
+			},
 		})
 		if errors.Is(err, ErrUnanswered) {
 			http.Error(w, "no provider answered", http.StatusBadGateway)
