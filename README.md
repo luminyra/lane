@@ -1,4 +1,4 @@
-<img align="right" src="https://images.luminyra.dev/luminyra/github/lane/logo-v4.webp" alt="A fork in a road." width="96" height="96">
+<img align="right" src="https://images.luminyra.dev/luminyra/github/lane/logo-v5.webp" alt="A forked road with one marked route and one closed branch." width="96" height="96">
 
 # lane
 
