@@ -116,3 +116,31 @@ func TestDialTLS(t *testing.T) {
 		_ = p.Close()
 	}
 }
+
+func TestApplyWithTLS(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	defer server.Close()
+	p := lane.New(lane.Options{})
+	defer p.Close()
+	cfg := lane.Config{Clusters: []lane.Cluster{{Name: "c", TLS: true, Endpoints: []lane.Endpoint{{Address: server.Listener.Addr().String()}}}}, Routes: []lane.Route{{Name: "a", Cluster: "c"}}}
+	if err := p.Apply(cfg); err != nil {
+		t.Fatal(err)
+	}
+	keys := map[string]*tls.Config{"c": server.Client().Transport.(*http.Transport).TLSClientConfig}
+	if err := p.ApplyWithTLS(cfg, keys); err != nil {
+		t.Fatal(err)
+	}
+	clear(keys)
+	conn, err := p.Dial(t.Context(), "c", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn.Close()
+	if err := p.Apply(cfg); err != nil {
+		t.Fatal(err)
+	}
+	if conn, err = p.Dial(t.Context(), "c", ""); err == nil {
+		conn.Close()
+		t.Fatal("kept old roots")
+	}
+}

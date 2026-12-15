@@ -84,6 +84,7 @@ type Proxy struct {
 
 // snapshot is one applied configuration.
 type snapshot struct {
+	tls      map[string]*tls.Config
 	router   *router
 	internal map[string]*route // the internal routes, by name
 	clusters map[string]*cluster
@@ -108,6 +109,17 @@ func New(opts Options) *Proxy {
 // with. A cluster whose configuration is unchanged keeps its connections,
 // health and balancer state. On error the current configuration stays.
 func (p *Proxy) Apply(cfg Config) error {
+	return p.apply(cfg, p.opts.TLS)
+}
+
+// ApplyWithTLS applies cfg with the supplied cluster TLS configurations
+// instead of Options.TLS for this snapshot. The map is copied. Supply a
+// new immutable *tls.Config to rotate a cluster's credentials.
+func (p *Proxy) ApplyWithTLS(cfg Config, configs map[string]*tls.Config) error {
+	return p.apply(cfg, maps.Clone(configs))
+}
+
+func (p *Proxy) apply(cfg Config, configs map[string]*tls.Config) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.closed {
@@ -116,18 +128,20 @@ func (p *Proxy) Apply(cfg Config) error {
 	if err := cfg.Validate(); err != nil {
 		return fmt.Errorf("lane: invalid config: %w", err)
 	}
-	if err := p.checkOptions(cfg); err != nil {
+	if err := p.checkOptions(cfg, configs); err != nil {
 		return fmt.Errorf("lane: invalid config: %w", err)
 	}
 	var old map[string]*cluster
+	var oldTLS map[string]*tls.Config
 	if s := p.current.Load(); s != nil {
 		old = s.clusters
+		oldTLS = s.tls
 	}
-	next := &snapshot{clusters: make(map[string]*cluster, len(cfg.Clusters)), internal: map[string]*route{}}
+	next := &snapshot{tls: configs, clusters: make(map[string]*cluster, len(cfg.Clusters)), internal: map[string]*route{}}
 	var created []*cluster
 	for _, cc := range cfg.Clusters {
 		cc = cc.clone()
-		if prev := old[cc.Name]; prev != nil && reflect.DeepEqual(prev.cfg, cc) {
+		if prev := old[cc.Name]; prev != nil && oldTLS[cc.Name] == configs[cc.Name] && reflect.DeepEqual(prev.cfg, cc) {
 			next.clusters[cc.Name] = prev
 			continue
 		}
@@ -135,7 +149,7 @@ func (p *Proxy) Apply(cfg Config) error {
 		if cc.Discovery != nil {
 			d = p.opts.Discoverers[cc.Discovery.Discoverer]
 		}
-		c := newCluster(cc, p.opts.TLS[cc.Name], d, p.logger)
+		c := newCluster(cc, configs[cc.Name], d, p.logger)
 		next.clusters[cc.Name] = c
 		created = append(created, c)
 	}
@@ -170,14 +184,14 @@ func (p *Proxy) Apply(cfg Config) error {
 }
 
 // checkOptions reports the settings of cfg that the Options cannot serve.
-func (p *Proxy) checkOptions(cfg Config) error {
+func (p *Proxy) checkOptions(cfg Config, configs map[string]*tls.Config) error {
 	v := &validator{}
 	for i, c := range cfg.Clusters {
 		at := "clusters[" + strconv.Itoa(i) + "]"
 		if c.Discovery != nil && p.opts.Discoverers[c.Discovery.Discoverer] == nil {
 			v.add(at+".discovery.discoverer", "UNKNOWN", "names no discoverer in Options")
 		}
-		if c.Protocol == H2C && p.opts.TLS[c.Name] != nil {
+		if c.Protocol == H2C && configs[c.Name] != nil {
 			v.add(at+".protocol", "CONFLICT", "h2c excludes the TLS configuration in Options")
 		}
 	}
