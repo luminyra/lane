@@ -3,8 +3,10 @@ package lane
 import (
 	"bufio"
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
+	"github.com/luminyra/disc"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -575,5 +577,39 @@ func TestRetryAfter(t *testing.T) {
 		if want < 0 && ok || want >= 0 && (!ok || d != want) {
 			t.Errorf("%q: got %v, %v", v, d, ok)
 		}
+	}
+}
+
+func TestProxyMapSnapshot(t *testing.T) {
+	opts := Options{TLS: map[string]*tls.Config{"a": {}}, Discoverers: map[string]disc.Discoverer{"b": nil}}
+	p := New(opts)
+	defer p.Close()
+	clear(opts.TLS)
+	clear(opts.Discoverers)
+	if len(p.opts.TLS) != 1 || len(p.opts.Discoverers) != 1 {
+		t.Fatal("maps aliased")
+	}
+}
+func TestErrorPrefixTimeout(t *testing.T) {
+	stall := backend(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(500)
+		w.(http.Flusher).Flush()
+		select {
+		case <-time.After(time.Second):
+		case <-r.Context().Done():
+		}
+	})
+	f := Forwarder{HeaderTimeout: 100 * time.Millisecond}
+	a, _ := f.Forward(newSpy(), clientRequest(http.MethodPost), Plan{Next: upstreams(http.MethodPost, stall.URL)})
+	if a.Kind != Timeout || a.Response == nil {
+		t.Fatalf("prefix read: %+v", a)
+	}
+}
+func TestLargeBackoff(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	f := Forwarder{Backoff: 1 << 62}
+	if f.pause(ctx, 32) {
+		t.Fatal("retry after cancellation")
 	}
 }

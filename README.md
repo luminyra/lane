@@ -393,3 +393,5 @@ lane follows semantic versioning. Before v1.0, a minor release may change the AP
 ## Contributing
 
 Run `make check` before sending a change, and `make bench` for changes on the request path.
+
+New snapshots the TLS and Discoverers maps. With IdleTimeout disabled, Forwarder bounds error prefix reads by HeaderTimeout (10 seconds if unset). Retry delays saturate at the largest duration.

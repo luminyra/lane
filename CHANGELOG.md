@@ -6,6 +6,8 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+- Bound error prefix reads and retry delays and snapshot proxy option maps.
+
 ## [0.3.0] - 2026-12-15
 
 Released as `v0.3.0`.

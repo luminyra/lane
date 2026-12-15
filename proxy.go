@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/netip"
 	"reflect"
@@ -92,6 +93,8 @@ type snapshot struct {
 // Apply.
 func New(opts Options) *Proxy {
 	p := &Proxy{opts: opts, logger: opts.Logger}
+	p.opts.TLS = maps.Clone(opts.TLS)
+	p.opts.Discoverers = maps.Clone(opts.Discoverers)
 	p.opts.TrustedProxies = slices.Clone(opts.TrustedProxies)
 	if p.logger == nil {
 		p.logger = slog.Default()

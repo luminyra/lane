@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"maps"
+	"math"
 	"math/rand/v2"
 	"net/http"
 	"net/http/httptrace"
@@ -62,6 +63,8 @@ type Forwarder struct {
 	IdleTimeout time.Duration
 	// ErrorBodyBytes is how much of the body of a response with status 400
 	// or above is read into [Attempt.ErrorBody] before the plan judges it.
+	// Without IdleTimeout the prefix read is bounded by HeaderTimeout
+	// or ten seconds when neither timeout is set.
 	// The default is 64 KiB; a negative value reads none.
 	ErrorBodyBytes int
 }
@@ -270,7 +273,11 @@ func (f *Forwarder) pause(ctx context.Context, retry int) bool {
 	if f.Backoff <= 0 {
 		return true
 	}
-	d := min(f.Backoff<<(min(retry, 31)-1), 10*f.Backoff)
+	factor := min(time.Duration(1)<<min(retry-1, 4), 10)
+	d := time.Duration(math.MaxInt64)
+	if f.Backoff <= d/factor {
+		d = f.Backoff * factor
+	}
 	d = d/2 + rand.N(d/2+1)
 	timer := time.NewTimer(d)
 	defer timer.Stop()
@@ -330,7 +337,19 @@ func (f *Forwarder) try(w http.ResponseWriter, r *http.Request, a *Attempt, judg
 	defer res.Body.Close()
 
 	if limit := orDefault(f.ErrorBodyBytes, defaultErrorBody); res.StatusCode >= 400 && limit > 0 {
+		var timer *time.Timer
+		if f.IdleTimeout <= 0 {
+			d := f.HeaderTimeout
+			if d <= 0 {
+				d = 10 * time.Second
+			}
+			timer = time.AfterFunc(d, func() { cancel(errExpired) })
+		}
 		a.ErrorBody, err = io.ReadAll(io.LimitReader(body, int64(limit)))
+		if timer != nil && !timer.Stop() && err == nil {
+			cancel(errExpired)
+			err = errExpired
+		}
 		if err != nil {
 			a.Err, a.Kind = err, readKind(r.Context(), ctx)
 		}
