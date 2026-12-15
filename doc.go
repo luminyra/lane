@@ -39,6 +39,16 @@
 // over HTTP or the gRPC health protocol, ejects the ones that fail, caps
 // requests in flight and retries within a budget.
 //
+// # Forwarding without routes
+//
+// A [Forwarder] makes the attempts of one request to upstreams that its
+// caller chooses one by one through a [Plan]: Next builds each attempt's
+// request, Judge decides whether to accept, retry or reject what came back,
+// and Relay writes the accepted response, transformed if need be. Nothing is
+// written to the client before Relay's first byte, so failover is possible
+// until then and never after; a call that finds no answer returns
+// [ErrUnanswered] and leaves the answer to the caller.
+//
 // # Streams
 //
 // gRPC calls, including bidirectional streams, pass through with their

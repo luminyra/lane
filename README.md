@@ -14,6 +14,7 @@ lane is the layer 7 reverse-proxy core of an API gateway. It takes a table of ro
 - **Balancing.** Weighted round robin, random, least request, peak EWMA and consistent hashing, with static endpoints or any `disc.Discoverer`.
 - **Resilience.** Active HTTP and gRPC health checks, outlier ejection, retries within a budget, per-route timeouts and per-cluster request limits.
 - **Hot reload.** `Apply` swaps configurations atomically and keeps the pools, health and balancer state of clusters that did not change.
+- **Your own upstream choice.** A `Forwarder` makes the attempts that the caller chooses one by one, such as a provider and a credential per request, and fails over until the first byte reaches the client.
 - **Only the standard library and other Luminyra libraries.**
 
 <p align="center"><img src="https://images.luminyra.dev/luminyra/github/lane/cover-v4.webp" alt="A red car takes one branch of a fork in the road." width="640"></p>
@@ -174,6 +175,86 @@ A route with `internal: true` and no `match` serves no client. `Proxy.ServeRoute
 
 `Proxy.Dial(ctx, cluster, key)` returns a connection to an endpoint of a cluster, chosen by its balancer and using its TLS. It tries another endpoint when one refuses, and counts towards `max_requests` until closed. Health checks speak HTTP or gRPC, so rely on outlier ejection for other protocols.
 
+### Forward to upstreams you choose
+
+A `Forwarder` runs the attempt loop without routes or clusters, for a gateway that picks the upstream of each request itself, such as a provider and a credential by priority, weight, speed or quota. The `Plan` of a call says where each attempt goes, what an answer means and how it reaches the client; lane times the attempts, classifies their failures and fails over for as long as nothing has been written to the client.
+
+```go
+var fwd = &lane.Forwarder{Budget: budget, HeaderTimeout: time.Minute, IdleTimeout: 2 * time.Minute}
+
+func (g *Gateway) generate(w http.ResponseWriter, r *http.Request, body []byte, model string) {
+	tried := map[string]bool{}
+	var last *lane.Attempt
+	a, err := fwd.Forward(w, r, lane.Plan{
+		// Choose the next provider and credential, and build its request.
+		Next: func(ctx context.Context, n int) (*lane.Attempt, error) {
+			for {
+				p, ok := g.pick(model, tried)
+				if !ok {
+					return nil, nil // none left: the call is unanswered
+				}
+				tried[p.ID] = true
+				upBody, err := translate.Request(body, p.Dialect, p.Model)
+				if err != nil {
+					continue // this provider's API cannot take it; another may
+				}
+				req, err := http.NewRequestWithContext(ctx, http.MethodPost, p.URL, bytes.NewReader(upBody))
+				if err != nil {
+					return nil, err
+				}
+				req.Header.Set("Authorization", "Bearer "+p.Key)
+				return &lane.Attempt{Request: req, Transport: p.Transport, Target: p}, nil
+			}
+		},
+		// Decide what an answer means for the provider, before any of it
+		// reaches the client.
+		Judge: func(a *lane.Attempt) lane.Verdict {
+			p := a.Target.(*Provider)
+			last = a
+			switch {
+			case a.Err != nil && a.Unsent():
+				return lane.Retry // the provider never saw the request
+			case a.Err != nil:
+				return lane.Reject // it may have run: don't run it twice
+			case a.Response.StatusCode == http.StatusTooManyRequests:
+				d, _ := lane.RetryAfter(a.Response.Header, time.Now())
+				g.cooldown(p, d)
+				return lane.Retry
+			case a.Response.StatusCode == http.StatusUnauthorized:
+				g.disable(p)
+				return lane.Retry
+			case a.Response.StatusCode >= 500:
+				return lane.Retry
+			case a.Response.StatusCode >= 400:
+				return lane.Reject // the client's mistake: tell the client
+			}
+			return lane.Accept
+		},
+		// Translate the answer, event by event for a stream.
+		Relay: func(w http.ResponseWriter, a *lane.Attempt) error {
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.WriteHeader(http.StatusOK)
+			usage, err := translate.Stream(a.Response.Body, w) // flushes w after each event
+			g.bill(a.Target.(*Provider), usage)
+			return err
+		},
+		Done: func(a *lane.Attempt) { g.metrics.attempt(a) },
+	})
+	switch {
+	case errors.Is(err, lane.ErrUnanswered) && last != nil && last.Response != nil:
+		g.writeUpstreamError(w, last.Response.StatusCode, last.ErrorBody)
+	case errors.Is(err, lane.ErrUnanswered):
+		g.writeError(w, http.StatusServiceUnavailable, "no provider is available")
+	case err != nil && a != nil && a.Written():
+		g.log.Warn("stream broke off", "error", err) // the client has part of it
+	}
+}
+```
+
+Nothing reaches the client before `Relay` writes its first byte: the status and header it sets are held until then. A stream that breaks before its first event is judged again, as a failure with `Response` set, and another provider may answer it; one that breaks later ends the call with the error, since part of it is the client's. `Forward` writes nothing else: when no attempt is accepted it returns `ErrUnanswered`, and the caller answers in its own format, with the last attempt's status and `ErrorBody` (the first `ErrorBodyBytes` of an error response, 64 KiB by default) to say why.
+
+Without a `Judge`, `DefaultJudge` decides as routes do: a request the upstream never saw is retried, and a timeout, a broken connection and 502, 503 and 504 only for methods that are safe to repeat. Without a `Relay`, `CopyResponse` copies the response with its trailers. `Attempts` (3), `Budget`, `Backoff`, `HeaderTimeout` and `IdleTimeout` bound the call; each attempt carries its own body, so build it from bytes you have read, with `http.MaxBytesReader` to bound them. 1xx responses and upgrades are not forwarded.
+
 ### Observe requests and endpoints
 
 `Options.Observer` is called for every request, with the route, cluster, endpoint, status or gRPC code, error kind and retries, for your metrics and access logs. `Error` uses the names of the proxy metrics of [obs](https://github.com/luminyra/obs)/telemetry. `Proxy.Status` lists clusters and endpoints with health, ejection and requests in flight, for an administration API.
@@ -292,6 +373,10 @@ lane was 2–5% slower in the parallel runs and 2% faster in the serial one: rou
 | `Observer`, `Result`, `ErrorKind` | What happened to each request |
 | `Status`, `ClusterStatus`, `EndpointStatus` | Introspection |
 | `ErrClosed` | `Apply` after `Close` |
+| `Forwarder`, `Forwarder.Forward` | Attempts to upstreams the caller chooses, with failover before the first byte |
+| `Plan`, `Attempt`, `Verdict` | Next, Judge, Relay and Done of a call; one attempt; `Accept`, `Retry`, `Reject` |
+| `DefaultJudge`, `CopyResponse`, `RetryAfter` | The default judgment and relay; the `Retry-After` header |
+| `ErrUnanswered` | `Forward` found no answer and wrote nothing |
 
 ## Works with
 

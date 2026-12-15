@@ -6,6 +6,23 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-15
+
+Released as `v0.3.0`.
+
+### Added
+
+- `Forwarder`, which makes the attempts of a request to upstreams that its
+  caller chooses one by one through a `Plan` (`Next`, `Judge`, `Relay`,
+  `Done`), outside the routes and clusters of a `Proxy`. It classifies each
+  failure, holds the response back until its first byte so that a stream
+  that breaks before then fails over, and returns `ErrUnanswered` without
+  writing anything when no attempt is accepted. It has attempt, retry
+  budget, backoff, response header and idle limits.
+- `Attempt` and `Verdict` (`Accept`, `Retry`, `Reject`); `DefaultJudge`, the
+  judgment routes use; `CopyResponse`, the default relay; `RetryAfter`, which
+  reads a `Retry-After` header.
+
 ## [0.2.0] - 2026-12-14
 
 Released as `v0.2.0`.
