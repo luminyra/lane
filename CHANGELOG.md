@@ -6,6 +6,10 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-15
+
+Released as `v0.4.0`.
+
 - Add Proxy.ApplyWithTLS for atomic route and cluster credential reloads.
 
 - Bound error prefix reads and retry delays and snapshot proxy option maps.
