@@ -155,6 +155,21 @@ Each request draws its share anew. `split_by` keeps the requests that share a va
 split_by: {cookie: sid}   # or {header: x-user-id}, or {client_ip: true}
 ```
 
+Middleware can also choose the cluster itself, from what a route cannot match on, such as who the caller is once it has been authenticated. `lane.WithCluster(ctx, name)` sends the request to that cluster instead of the route's cluster or split; the route's rewrites, header rules, timeouts and retries still apply. The choice carries over to internal routes reached with `ServeRoute` and a request of that context, so a transcoder's calls follow it, and a name that no cluster has is ignored:
+
+```go
+Wrap: func(route lane.Route, next http.Handler) (http.Handler, error) {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if isBetaTester(r) {
+			r = r.WithContext(lane.WithCluster(r.Context(), "users-canary"))
+		}
+		next.ServeHTTP(w, r)
+	}), nil
+},
+```
+
+The cluster must be in the configuration, though no route needs to name it. `Result.Cluster` reports the one that served.
+
 ### Keep a client on one endpoint
 
 ```yaml

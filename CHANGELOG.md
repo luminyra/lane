@@ -6,6 +6,10 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- `WithCluster(ctx, name)`: middleware attached by `Options.Wrap` can send a request to a cluster of its choice instead of the route's cluster or split, such as a canary for callers it has authenticated. The route's rewrites, header rules, timeouts and retries still apply; the choice also holds for internal routes reached with `ServeRoute` and that context, and an unknown name is ignored.
+
 ## [0.4.0] - 2026-12-15
 
 Released as `v0.4.0`.

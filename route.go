@@ -2,6 +2,7 @@ package lane
 
 import (
 	"cmp"
+	"context"
 	"math/rand/v2"
 	"net/http"
 	"net/url"
@@ -17,8 +18,9 @@ type route struct {
 	handler http.Handler // serve, wrapped by Options.Wrap
 	headers []HeaderMatch
 
-	targets []target
-	total   uint64 // sum of the split weights
+	targets  []target
+	total    uint64              // sum of the split weights
+	clusters map[string]*cluster // of the snapshot, for WithCluster
 
 	segments          int // path segments the pattern matches
 	prefix            bool
@@ -50,7 +52,7 @@ const (
 )
 
 func (p *Proxy) newRoute(cfg Route, clusters map[string]*cluster) (*route, error) {
-	rt := &route{p: p, cfg: cfg, requestOp: compileHeaders(cfg.RequestHeaders), respOp: compileHeaders(cfg.ResponseHeaders)}
+	rt := &route{p: p, cfg: cfg, clusters: clusters, requestOp: compileHeaders(cfg.RequestHeaders), respOp: compileHeaders(cfg.ResponseHeaders)}
 	for _, h := range cfg.Match.Headers {
 		h.Name = http.CanonicalHeaderKey(h.Name)
 		rt.headers = append(rt.headers, h)
@@ -103,7 +105,29 @@ func (p *Proxy) newRoute(cfg Route, clusters map[string]*cluster) (*route, error
 	return rt, nil
 }
 
+type clusterKey struct{}
+
+// WithCluster returns a copy of ctx with which a request goes to the cluster
+// of that name, in place of its route's cluster or split. It is how
+// middleware that Options.Wrap attaches chooses a cluster from what a route
+// cannot match on, such as who the caller turned out to be. The request keeps
+// its route: the route's rewrites, header rules, timeouts and retries apply,
+// and the cluster's own balancing, health and limits.
+//
+// The choice also holds for the internal routes that a handler reaches with
+// [Proxy.ServeRoute] and a request of ctx, such as the calls of a transcoder.
+// A name that no cluster of the configuration has is ignored, and the route
+// chooses as it would without it; an empty name removes a choice.
+func WithCluster(ctx context.Context, cluster string) context.Context {
+	return context.WithValue(ctx, clusterKey{}, cluster)
+}
+
 func (rt *route) pickCluster(r *http.Request) *cluster {
+	if name, ok := r.Context().Value(clusterKey{}).(string); ok && name != "" {
+		if c := rt.clusters[name]; c != nil {
+			return c
+		}
+	}
 	if len(rt.targets) == 1 {
 		return rt.targets[0].cluster
 	}
