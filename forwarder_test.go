@@ -567,8 +567,10 @@ func TestRetryAfter(t *testing.T) {
 		" 120 ":                         2 * time.Minute,
 		"Tue, 15 Dec 2026 08:00:30 GMT": 30 * time.Second,
 		"Tue, 15 Dec 2026 07:00:00 GMT": 0,
-		"99999999999999999999999":       -1,
-		"9223372036854775807":           time.Duration(1<<63-1) / time.Second * time.Second,
+		"+5":                            -1,
+		"1.5":                           -1,
+		"99999999999999999999999":       time.Duration(math.MaxInt64),
+		"9223372036854775807":           time.Duration(math.MaxInt64),
 	} {
 		h := http.Header{}
 		if v != "" {

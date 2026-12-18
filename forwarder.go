@@ -582,23 +582,11 @@ func CopyResponse(w http.ResponseWriter, a *Attempt) error {
 
 // RetryAfter reads how long a response asks to wait before the next request,
 // from its Retry-After header in seconds or as an HTTP date, measured from
-// now. ok is false without a valid header; a date in the past is zero.
+// now, by the rules of resil.ParseRetryAfter. ok is false without a valid
+// header; a date in the past is zero, and a delay too long to represent is
+// the longest Duration.
 func RetryAfter(h http.Header, now time.Time) (d time.Duration, ok bool) {
-	v := strings.TrimSpace(h.Get("Retry-After"))
-	if v == "" {
-		return 0, false
-	}
-	if s, err := strconv.ParseInt(v, 10, 64); err == nil {
-		if s < 0 {
-			return 0, false
-		}
-		return time.Duration(min(s, int64(1<<63-1)/int64(time.Second))) * time.Second, true
-	}
-	t, err := http.ParseTime(v)
-	if err != nil {
-		return 0, false
-	}
-	return max(t.Sub(now), 0), true
+	return resil.ParseRetryAfter(h.Get("Retry-After"), now)
 }
 
 // retryDelay returns the jittered wait before retry number retry: half to all

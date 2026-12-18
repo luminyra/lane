@@ -6,6 +6,10 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- `RetryAfter` uses `resil.ParseRetryAfter` from resil v0.7.0. Delay-seconds must be plain digits, so `+5` is now invalid, and a delay too long to represent is the longest `time.Duration` instead of invalid.
+
 ## [0.6.1] - 2026-12-18
 
 Released as `v0.6.1`.
