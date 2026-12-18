@@ -85,6 +85,27 @@ func TestTrustedProxy(t *testing.T) {
 	}
 }
 
+func TestUntrustedClientHeaders(t *testing.T) {
+	spoofed := []string{"X-Forwarded-Prefix", "X-Forwarded-Port", "X-Forwarded-Ssl", "X-Forwarded-Client-Cert",
+		"True-Client-Ip", "Cf-Connecting-Ip", "X-Real-Ip", "Forwarded"}
+	up := backend(t, func(w http.ResponseWriter, r *http.Request) {
+		for _, h := range spoofed {
+			if v := r.Header.Get(h); v != "" {
+				fmt.Fprintf(w, "%s=%s ", h, v)
+			}
+		}
+		fmt.Fprint(w, r.Header.Get("X-Keep"))
+	})
+	p := newProxy(t, Options{}, simple(cluster1("a", HTTP1, addr(up))))
+	headers := []string{"X-Keep", "kept"}
+	for _, h := range spoofed {
+		headers = append(headers, h, "6.6.6.6")
+	}
+	if _, body := get(t, front(t, p).URL, headers...); body != "kept" {
+		t.Error(body)
+	}
+}
+
 func TestClientIPAndCookie(t *testing.T) {
 	trustedNets := []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}
 	for _, tc := range []struct{ remote, xff, want string }{

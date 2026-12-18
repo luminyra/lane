@@ -336,7 +336,7 @@ If the upstream fails after the response has started, a gRPC client gets the sta
 
 ### Forwarding
 
-Hop-by-hop headers are removed. `X-Forwarded-For`, `-Proto` and `-Host` are replaced, or extended when the peer is in `Options.TrustedProxies`. The client's `Host` is kept unless rewritten. Compression is left to the two ends. Upgrades use HTTP/1.1 to the upstream even in an `h2` or `h2c` cluster, so its server must speak both; `h2c` upgrades are not forwarded.
+Hop-by-hop headers are removed. `X-Forwarded-For`, `-Proto` and `-Host` are replaced, or extended when the peer is in `Options.TrustedProxies`; from other peers every other `X-Forwarded-*` header, `Forwarded`, `X-Real-Ip`, `True-Client-Ip` and `Cf-Connecting-Ip` is removed. The client's `Host` is kept unless rewritten. Compression is left to the two ends. Upgrades use HTTP/1.1 to the upstream even in an `h2` or `h2c` cluster, so its server must speak both; `h2c` upgrades are not forwarded.
 
 ### Limitations
 

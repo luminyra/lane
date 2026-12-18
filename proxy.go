@@ -45,7 +45,8 @@ type Options struct {
 	Observer Observer
 	// TrustedProxies are the peers whose X-Forwarded-For, X-Forwarded-Proto,
 	// X-Forwarded-Host and Forwarded headers are believed and extended.
-	// From other peers they are replaced.
+	// From other peers they are replaced, and every other X-Forwarded-*
+	// header, X-Real-Ip, True-Client-Ip and Cf-Connecting-Ip is removed.
 	TrustedProxies []netip.Prefix
 	// ErrorMessage, when set, chooses what the client is told about a
 	// response the proxy makes itself, such as in the language the request

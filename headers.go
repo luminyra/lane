@@ -157,6 +157,16 @@ func cookieValue(h http.Header, name string) (string, bool) {
 
 var noUserAgent = []string{""}
 
+// spoofable reports whether the canonical header name claims something about
+// the client that only a trusted proxy may assert.
+func spoofable(name string) bool {
+	switch name {
+	case "Forwarded", "X-Real-Ip", "True-Client-Ip", "Cf-Connecting-Ip":
+		return true
+	}
+	return strings.HasPrefix(name, "X-Forwarded-")
+}
+
 // outboundHeader returns the header sent upstream: the client's without
 // hop-by-hop headers, with the forwarding headers set.
 func (p *Proxy) outboundHeader(r *http.Request, upgrade string) http.Header {
@@ -184,11 +194,11 @@ func (p *Proxy) outboundHeader(r *http.Request, upgrade string) http.Header {
 	ip := remoteIP(r.RemoteAddr)
 	believe := trusted(p.opts.TrustedProxies, ip)
 	if !believe {
-		delete(out, "Forwarded")
-		delete(out, "X-Forwarded-For")
-		delete(out, "X-Forwarded-Host")
-		delete(out, "X-Forwarded-Proto")
-		delete(out, "X-Real-Ip")
+		for name := range out {
+			if spoofable(name) {
+				delete(out, name)
+			}
+		}
 	}
 	forwarded := ip
 	if prior := out["X-Forwarded-For"]; len(prior) > 0 {

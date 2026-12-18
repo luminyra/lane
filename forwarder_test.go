@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"github.com/luminyra/disc"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -611,5 +612,19 @@ func TestLargeBackoff(t *testing.T) {
 	f := Forwarder{Backoff: 1 << 62}
 	if f.pause(ctx, 32) {
 		t.Fatal("retry after cancellation")
+	}
+}
+
+func TestRetryDelay(t *testing.T) {
+	for _, base := range []time.Duration{time.Millisecond, math.MaxInt64 / 10, math.MaxInt64 / 2, math.MaxInt64} {
+		for retry := 1; retry <= 64; retry++ {
+			limit := time.Duration(math.MaxInt64)
+			if base <= limit/10 {
+				limit = 10 * base
+			}
+			if d := retryDelay(base, retry); d < 0 || d > limit {
+				t.Fatalf("retryDelay(%v, %d) = %v", base, retry, d)
+			}
+		}
 	}
 }

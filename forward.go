@@ -7,7 +7,6 @@ import (
 	"io"
 	"log/slog"
 	"maps"
-	"math/rand/v2"
 	"net/http"
 	"net/http/httptrace"
 	"net/textproto"
@@ -424,9 +423,7 @@ func (x *exchange) ended() *proxyError {
 
 // pause waits before a retry, and reports false if the exchange ended.
 func (x *exchange) pause(base time.Duration, retry int) bool {
-	d := min(base<<(retry-1), 10*base)
-	d = d/2 + rand.N(d/2+1)
-	timer := time.NewTimer(d)
+	timer := time.NewTimer(retryDelay(base, retry))
 	defer timer.Stop()
 	select {
 	case <-timer.C:

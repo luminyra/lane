@@ -273,13 +273,7 @@ func (f *Forwarder) pause(ctx context.Context, retry int) bool {
 	if f.Backoff <= 0 {
 		return true
 	}
-	factor := min(time.Duration(1)<<min(retry-1, 4), 10)
-	d := time.Duration(math.MaxInt64)
-	if f.Backoff <= d/factor {
-		d = f.Backoff * factor
-	}
-	d = d/2 + rand.N(d/2+1)
-	timer := time.NewTimer(d)
+	timer := time.NewTimer(retryDelay(f.Backoff, retry))
 	defer timer.Stop()
 	select {
 	case <-timer.C:
@@ -605,4 +599,16 @@ func RetryAfter(h http.Header, now time.Time) (d time.Duration, ok bool) {
 		return 0, false
 	}
 	return max(t.Sub(now), 0), true
+}
+
+// retryDelay returns the jittered wait before retry number retry: half to all
+// of base doubled per retry, at most ten times base, saturating rather than
+// overflowing for a huge base.
+func retryDelay(base time.Duration, retry int) time.Duration {
+	factor := min(time.Duration(1)<<min(retry-1, 4), 10)
+	d := time.Duration(math.MaxInt64)
+	if base <= d/factor {
+		d = base * factor
+	}
+	return d/2 + rand.N(d/2+1)
 }

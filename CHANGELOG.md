@@ -6,6 +6,11 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- From peers outside `Options.TrustedProxies`, every `X-Forwarded-*` header, `True-Client-Ip` and `Cf-Connecting-Ip` is removed along with `Forwarded` and `X-Real-Ip`, so clients can no longer spoof headers such as `X-Forwarded-Prefix` or `X-Forwarded-Port`.
+- A route `backoff` too large to multiply no longer overflows and panics on retry; the wait saturates as `Forwarder.Backoff` already did.
+
 ## [0.6.0] - 2026-12-16
 
 Released as `v0.6.0`.
