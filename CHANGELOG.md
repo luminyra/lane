@@ -6,6 +6,10 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-12-18
+
+Released as `v0.6.1`.
+
 ### Fixed
 
 - From peers outside `Options.TrustedProxies`, every `X-Forwarded-*` header, `True-Client-Ip` and `Cf-Connecting-Ip` is removed along with `Forwarded` and `X-Real-Ip`, so clients can no longer spoof headers such as `X-Forwarded-Prefix` or `X-Forwarded-Port`.
