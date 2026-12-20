@@ -596,8 +596,15 @@ func (x *exchange) classify(ctx context.Context, err error) *proxyError {
 			return errBody
 		}
 	}
+	return transportError(err, x.gotConn.Load())
+}
+
+// transportError explains err, which the transport returned without a
+// response, by whether a connection was got. The http2 errors are not
+// exported, so it matches their text.
+func transportError(err error, gotConn bool) *proxyError {
 	msg := err.Error()
-	if !x.gotConn.Load() {
+	if !gotConn {
 		_, verify := errors.AsType[*tls.CertificateVerificationError](err)
 		_, header := errors.AsType[tls.RecordHeaderError](err)
 		if verify || header || strings.Contains(msg, "tls: ") || strings.Contains(msg, "TLS handshake") {

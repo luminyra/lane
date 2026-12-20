@@ -109,11 +109,11 @@ func trusted(prefixes []netip.Prefix, ip string) bool {
 
 // remoteIP returns the host of an address, without allocating.
 func remoteIP(addr string) string {
-	i := strings.LastIndexByte(addr, ':')
-	if i < 0 {
+	host, _, ok := strings.CutLast(addr, ":")
+	if !ok {
 		return addr
 	}
-	return strings.TrimSuffix(strings.TrimPrefix(addr[:i], "["), "]")
+	return strings.TrimSuffix(strings.TrimPrefix(host, "["), "]")
 }
 
 // clientIP returns the client's address: the peer's, or behind trusted
@@ -126,9 +126,12 @@ func clientIP(r *http.Request, prefixes []netip.Prefix) string {
 	values := r.Header["X-Forwarded-For"]
 	for _, rest := range slices.Backward(values) {
 		for rest != "" {
-			j := strings.LastIndexByte(rest, ',')
-			hop := strings.TrimSpace(rest[j+1:])
-			rest = rest[:max(j, 0)]
+			before, hop, ok := strings.CutLast(rest, ",")
+			if !ok {
+				before, hop = "", rest
+			}
+			hop = strings.TrimSpace(hop)
+			rest = before
 			if _, err := netip.ParseAddr(hop); err != nil {
 				return ip
 			}

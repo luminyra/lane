@@ -1,6 +1,7 @@
 package lane
 
 import (
+	"cmp"
 	"context"
 	"crypto/tls"
 	"log/slog"
@@ -122,7 +123,7 @@ func newCluster(cfg Cluster, tlsConfig *tls.Config, discoverer disc.Discoverer, 
 }
 
 func newTransport(cfg Connection, protocols http.Protocols, tlsConfig *tls.Config) *http.Transport {
-	connect := orDefault(cfg.ConnectTimeout, defaultConnectTimeout)
+	connect := cmp.Or(cfg.ConnectTimeout, defaultConnectTimeout)
 	if tlsConfig != nil {
 		tlsConfig = tlsConfig.Clone() // the transport adds its ALPN protocols
 	}
@@ -131,9 +132,9 @@ func newTransport(cfg Connection, protocols http.Protocols, tlsConfig *tls.Confi
 		TLSClientConfig:       tlsConfig,
 		TLSHandshakeTimeout:   connect,
 		Protocols:             &protocols,
-		MaxIdleConnsPerHost:   orDefault(cfg.MaxIdlePerEndpoint, defaultIdlePerHost),
+		MaxIdleConnsPerHost:   cmp.Or(cfg.MaxIdlePerEndpoint, defaultIdlePerHost),
 		MaxConnsPerHost:       cfg.MaxPerEndpoint,
-		IdleConnTimeout:       orDefault(cfg.IdleTimeout, defaultIdleTimeout),
+		IdleConnTimeout:       cmp.Or(cfg.IdleTimeout, defaultIdleTimeout),
 		ExpectContinueTimeout: time.Second,
 		// The client's Accept-Encoding and the upstream's body pass through.
 		DisableCompression: true,
@@ -142,14 +143,6 @@ func newTransport(cfg Connection, protocols http.Protocols, tlsConfig *tls.Confi
 		// Find dead HTTP/2 connections that carry long, quiet streams.
 		HTTP2: &http.HTTP2Config{SendPingTimeout: 30 * time.Second, PingTimeout: 15 * time.Second},
 	}
-}
-
-func orDefault[T comparable](v, def T) T {
-	var zero T
-	if v == zero {
-		return def
-	}
-	return v
 }
 
 // run starts discovery and health checks. old, which may be nil, is the

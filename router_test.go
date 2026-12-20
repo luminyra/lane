@@ -120,6 +120,7 @@ func TestUnsafePath(t *testing.T) {
 	for path, want := range map[string]bool{
 		"/": false, "/a/b/": false, "/.well-known/x": false, "/a/...": false, "/a..b": false, "/..a": false,
 		"//a": true, "/a//b": true, "/.": true, "/..": true, "/a/./b": true, "/a/../b": true,
+		"/a\\b": false, "/a/..\\b": true, "/a\\..\\b": true, "/a\\.": true, "/a\\\\b": true, "/a/\\b": true,
 	} {
 		if unsafePath(path) != want {
 			t.Errorf("unsafePath(%q) = %v", path, !want)

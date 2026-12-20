@@ -75,12 +75,12 @@ func (p *Proxy) newRoute(cfg Route, clusters map[string]*cluster) (*route, error
 	}
 	if c := cfg.Retry; c != nil {
 		r := &retryRule{
-			attempts:   orDefault(c.Attempts, defaultRetryAttempts),
+			attempts:   cmp.Or(c.Attempts, defaultRetryAttempts),
 			perTry:     c.PerTryTimeout,
 			statuses:   c.Statuses,
 			anyMethod:  c.AllowNonIdempotent,
-			bufferSize: orDefault(c.BufferBytes, defaultRetryBuffer),
-			backoff:    orDefault(c.Backoff, defaultBackoff),
+			bufferSize: cmp.Or(c.BufferBytes, defaultRetryBuffer),
+			backoff:    cmp.Or(c.Backoff, defaultBackoff),
 		}
 		if len(r.statuses) == 0 {
 			r.statuses = []int{http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout}

@@ -229,8 +229,8 @@ func (rt *router) match(r *http.Request) *route {
 // hostname returns the host of a Host header in lower case, without port or
 // trailing dot. It allocates only for a host with upper-case letters.
 func hostname(host string) string {
-	if i := strings.LastIndexByte(host, ':'); i >= 0 && strings.IndexByte(host[i:], ']') < 0 {
-		host = host[:i]
+	if before, after, ok := strings.CutLast(host, ":"); ok && !strings.Contains(after, "]") {
+		host = before
 	}
 	host = strings.TrimSuffix(host, ".")
 	return strings.ToLower(host)
@@ -238,24 +238,27 @@ func hostname(host string) string {
 
 // unsafePath reports whether a decoded path has dot segments or empty interior
 // segments, which an upstream might resolve to a path that another route,
-// with other middleware, should have matched.
+// with other middleware, should have matched. A backslash counts as a
+// separator too, since some upstreams treat it as one.
 func unsafePath(p string) bool {
 	for i := 0; i < len(p); i++ {
-		if p[i] != '/' || i+1 == len(p) {
+		if !isSep(p[i]) || i+1 == len(p) {
 			continue
 		}
-		switch p[i+1] {
-		case '/':
+		switch c := p[i+1]; {
+		case isSep(c):
 			return true
-		case '.':
+		case c == '.':
 			j := i + 2
 			if j < len(p) && p[j] == '.' {
 				j++
 			}
-			if j == len(p) || p[j] == '/' {
+			if j == len(p) || isSep(p[j]) {
 				return true
 			}
 		}
 	}
 	return false
 }
+
+func isSep(c byte) bool { return c == '/' || c == '\\' }

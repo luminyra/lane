@@ -1,6 +1,7 @@
 package lane
 
 import (
+	"cmp"
 	"context"
 	"crypto/tls"
 	"errors"
@@ -64,7 +65,7 @@ func (p *Proxy) Dial(ctx context.Context, cluster, key string) (net.Conn, error)
 
 // dial connects to address as the cluster's transport would.
 func (c *cluster) dial(ctx context.Context, address string) (net.Conn, error) {
-	ctx, cancel := context.WithTimeout(ctx, orDefault(c.cfg.Connection.ConnectTimeout, defaultConnectTimeout))
+	ctx, cancel := context.WithTimeout(ctx, cmp.Or(c.cfg.Connection.ConnectTimeout, defaultConnectTimeout))
 	defer cancel()
 	conn, err := (&net.Dialer{KeepAlive: 30 * time.Second}).DialContext(ctx, "tcp", address)
 	if err != nil || c.scheme != "https" {

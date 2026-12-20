@@ -2,6 +2,7 @@ package lane
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/tls"
 	"errors"
@@ -12,7 +13,6 @@ import (
 	"net/http"
 	"net/http/httptrace"
 	"strconv"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -230,7 +230,7 @@ func (f *Forwarder) Forward(w http.ResponseWriter, r *http.Request, plan Plan) (
 	if f.Budget != nil {
 		f.Budget.Deposit()
 	}
-	attempts := orDefault(f.Attempts, defaultForwardAttempts)
+	attempts := cmp.Or(f.Attempts, defaultForwardAttempts)
 	var last *Attempt
 	for n := 1; ; n++ {
 		if n > 1 {
@@ -330,7 +330,7 @@ func (f *Forwarder) try(w http.ResponseWriter, r *http.Request, a *Attempt, judg
 	a.Response = res
 	defer res.Body.Close()
 
-	if limit := orDefault(f.ErrorBodyBytes, defaultErrorBody); res.StatusCode >= 400 && limit > 0 {
+	if limit := cmp.Or(f.ErrorBodyBytes, defaultErrorBody); res.StatusCode >= 400 && limit > 0 {
 		var timer *time.Timer
 		if f.IdleTimeout <= 0 {
 			d := f.HeaderTimeout
@@ -389,22 +389,10 @@ func classifyAttempt(client, attempt context.Context, gotConn bool, err error) *
 	if e, ok := context.Cause(attempt).(*proxyError); ok {
 		return e
 	}
-	if e, ok := err.(*proxyError); ok {
+	if e, ok := errors.AsType[*proxyError](err); ok {
 		return e
 	}
-	msg := err.Error()
-	if !gotConn {
-		_, verify := errors.AsType[*tls.CertificateVerificationError](err)
-		_, header := errors.AsType[tls.RecordHeaderError](err)
-		if verify || header || strings.Contains(msg, "tls: ") || strings.Contains(msg, "TLS handshake") {
-			return errTLS
-		}
-		return errDial
-	}
-	if strings.Contains(msg, "malformed") || strings.Contains(msg, "PROTOCOL_ERROR") {
-		return errProtocol
-	}
-	return errReset
+	return transportError(err, gotConn)
 }
 
 // readKind explains a failure to read a response body.
@@ -520,7 +508,7 @@ func (rw *relayWriter) commit() {
 	rw.a.FirstByte = time.Now()
 	h := rw.w.Header()
 	maps.Copy(h, rw.header)
-	rw.w.WriteHeader(orDefault(rw.status, http.StatusOK))
+	rw.w.WriteHeader(cmp.Or(rw.status, http.StatusOK))
 }
 
 // copyBuffers holds the buffers of CopyResponse.

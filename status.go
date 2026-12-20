@@ -47,8 +47,8 @@ func (p *Proxy) Status() Status {
 	for _, c := range snap.clusters {
 		cs := ClusterStatus{
 			Name:     c.cfg.Name,
-			Protocol: orDefault(c.cfg.Protocol, HTTP1),
-			Policy:   orDefault(c.cfg.LoadBalancing.Policy, RoundRobin),
+			Protocol: cmp.Or(c.cfg.Protocol, HTTP1),
+			Policy:   cmp.Or(c.cfg.LoadBalancing.Policy, RoundRobin),
 			Inflight: c.inflight.Load(),
 		}
 		c.mu.Lock()

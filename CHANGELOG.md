@@ -6,6 +6,19 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.7.1] - 2026-12-20
+
+Released as `v0.7.1`.
+
+### Fixed
+
+- A backslash counts as a path separator when lane refuses dot and empty segments, so a decoded path such as `/api/..\admin` gets 400 `INVALID_PATH` instead of reaching an upstream that treats `\` as `/` and resolves it past the route's middleware.
+- The `Options.TrustedProxies` documentation describes what lane does: from trusted peers the forwarding headers pass through and only `X-Forwarded-For` is extended.
+
+### Changed
+
+- `Forwarder` recognizes its own errors wrapped in others, and shares the transport error classification with the proxy; `cmp.Or` and `strings.CutLast` replace local helpers.
+
 ## [0.7.0] - 2026-12-18
 
 Released as `v0.7.0`.

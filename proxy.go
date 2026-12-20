@@ -1,6 +1,7 @@
 package lane
 
 import (
+	"cmp"
 	"context"
 	"crypto/tls"
 	"errors"
@@ -43,10 +44,15 @@ type Options struct {
 	Wrap func(route Route, next http.Handler) (http.Handler, error)
 	// Observer, when set, is told of every request.
 	Observer Observer
-	// TrustedProxies are the peers whose X-Forwarded-For, X-Forwarded-Proto,
-	// X-Forwarded-Host and Forwarded headers are believed and extended.
-	// From other peers they are replaced, and every other X-Forwarded-*
-	// header, X-Real-Ip, True-Client-Ip and Cf-Connecting-Ip is removed.
+	// TrustedProxies are the peers whose forwarding headers are believed.
+	// From them, Forwarded, X-Real-Ip, True-Client-Ip, Cf-Connecting-Ip and
+	// every X-Forwarded-* header pass through; X-Forwarded-For is extended
+	// with the peer's address, and X-Forwarded-Host and X-Forwarded-Proto
+	// are set only when missing. From other peers all of those headers are
+	// removed, and X-Forwarded-For, X-Forwarded-Host and X-Forwarded-Proto
+	// are set to the peer's address, the Host and the scheme. Behind trusted
+	// peers the client's address, as ClientIP hashing sees it, is the
+	// rightmost X-Forwarded-For address that is not one of them.
 	TrustedProxies []netip.Prefix
 	// ErrorMessage, when set, chooses what the client is told about a
 	// response the proxy makes itself, such as in the language the request
@@ -205,7 +211,7 @@ func (p *Proxy) checkOptions(cfg Config, configs map[string]*tls.Config) error {
 // awaitEndpoints waits until new clusters know their endpoints, so that a
 // reload does not leave a moment with none.
 func (p *Proxy) awaitEndpoints(created []*cluster) {
-	wait := orDefault(p.opts.DiscoveryWait, defaultDiscoveryWait)
+	wait := cmp.Or(p.opts.DiscoveryWait, defaultDiscoveryWait)
 	if wait < 0 {
 		return
 	}

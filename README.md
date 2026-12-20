@@ -286,7 +286,7 @@ Without a `Judge`, `DefaultJudge` decides as routes do: a request the upstream n
 
 A host or path level that matches nothing falls back to the next: a request for `api.example.com/other` can still reach a route for any host. Prefixes match on segment boundaries, and a trailing slash in a prefix is ignored.
 
-Requests whose decoded path has a `.` or `..` segment, or an empty one (`//`), get 400: an upstream might resolve it to a path that a route with other middleware guards.
+Requests whose decoded path has a `.` or `..` segment, or an empty one (`//`), get 400, with a backslash counting as a separator too: an upstream might resolve it to a path that a route with other middleware guards.
 
 ### Reload
 
@@ -336,7 +336,7 @@ If the upstream fails after the response has started, a gRPC client gets the sta
 
 ### Forwarding
 
-Hop-by-hop headers are removed. `X-Forwarded-For`, `-Proto` and `-Host` are replaced, or extended when the peer is in `Options.TrustedProxies`; from other peers every other `X-Forwarded-*` header, `Forwarded`, `X-Real-Ip`, `True-Client-Ip` and `Cf-Connecting-Ip` is removed. The client's `Host` is kept unless rewritten. Compression is left to the two ends. Upgrades use HTTP/1.1 to the upstream even in an `h2` or `h2c` cluster, so its server must speak both; `h2c` upgrades are not forwarded.
+Hop-by-hop headers are removed. From a peer in `Options.TrustedProxies`, the forwarding headers pass through: `X-Forwarded-For` is extended with the peer's address, and `X-Forwarded-Proto` and `-Host` are set only when missing. From other peers every `X-Forwarded-*` header, `Forwarded`, `X-Real-Ip`, `True-Client-Ip` and `Cf-Connecting-Ip` is removed, and `X-Forwarded-For`, `-Proto` and `-Host` are set to the peer's address, the scheme and the Host. The client's `Host` is kept unless rewritten. Compression is left to the two ends. Upgrades use HTTP/1.1 to the upstream even in an `h2` or `h2c` cluster, so its server must speak both; `h2c` upgrades are not forwarded.
 
 ### Limitations
 

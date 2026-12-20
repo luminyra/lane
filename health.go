@@ -2,6 +2,7 @@ package lane
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -32,7 +33,7 @@ func (c *cluster) check(e *endpoint) {
 	ctx, cancel := context.WithCancel(c.ctx)
 	e.cancel = cancel
 	c.wg.Go(func() {
-		interval := orDefault(h.Interval, defaultHealthInterval)
+		interval := cmp.Or(h.Interval, defaultHealthInterval)
 		var passes, failures int
 		for first := true; ; first = false {
 			err := c.probe(ctx, h, e.addr)
@@ -41,14 +42,14 @@ func (c *cluster) check(e *endpoint) {
 			}
 			if err == nil {
 				passes, failures = passes+1, 0
-				if e.unhealthy.Load() && (first || passes >= orDefault(h.HealthyThreshold, defaultHealthy)) {
+				if e.unhealthy.Load() && (first || passes >= cmp.Or(h.HealthyThreshold, defaultHealthy)) {
 					c.logger.Info("lane: endpoint healthy", slog.String("endpoint", e.addr))
 					e.unhealthy.Store(false)
 					c.rebuild()
 				}
 			} else {
 				passes, failures = 0, failures+1
-				if !e.unhealthy.Load() && (first || failures >= orDefault(h.UnhealthyThreshold, defaultUnhealthy)) {
+				if !e.unhealthy.Load() && (first || failures >= cmp.Or(h.UnhealthyThreshold, defaultUnhealthy)) {
 					c.logger.Warn("lane: endpoint unhealthy", slog.String("endpoint", e.addr), slog.Any("error", err))
 					e.unhealthy.Store(true)
 					c.rebuild()
@@ -68,11 +69,11 @@ func (c *cluster) check(e *endpoint) {
 
 // probe runs one health check of addr.
 func (c *cluster) probe(ctx context.Context, h *HealthCheck, addr string) error {
-	ctx, cancel := context.WithTimeout(ctx, orDefault(h.Timeout, defaultHealthTimeout))
+	ctx, cancel := context.WithTimeout(ctx, cmp.Or(h.Timeout, defaultHealthTimeout))
 	defer cancel()
 	req := &http.Request{
 		Method: http.MethodGet,
-		URL:    &url.URL{Scheme: c.scheme, Host: addr, Path: orDefault(h.Path, "/healthz")},
+		URL:    &url.URL{Scheme: c.scheme, Host: addr, Path: cmp.Or(h.Path, "/healthz")},
 		Host:   h.Host,
 		Header: http.Header{"User-Agent": {"lane-health-check"}},
 	}
