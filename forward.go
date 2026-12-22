@@ -638,6 +638,41 @@ func addHeaders(dst, src http.Header) {
 	}
 }
 
+// writeHeader starts a response to the client with the upstream's status and
+// header, announcing its trailers. chunk drops the length, so that an
+// HTTP/1.1 response is chunked and can carry them.
+func writeHeader(w http.ResponseWriter, res *http.Response, chunk bool) {
+	h := w.Header()
+	addHeaders(h, res.Header)
+	if _, ok := h["Content-Type"]; !ok {
+		h["Content-Type"] = nil // don't let the server guess one
+	}
+	for k := range res.Trailer {
+		h.Add("Trailer", k)
+	}
+	if chunk {
+		h.Del("Content-Length")
+	}
+	w.WriteHeader(res.StatusCode)
+}
+
+// writeTrailer ends a response with the upstream's trailers, of which
+// writeHeader announced the first announced.
+func writeTrailer(w http.ResponseWriter, rc *http.ResponseController, res *http.Response, announced int) {
+	if len(res.Trailer) == 0 {
+		return
+	}
+	// Trailers need a chunked response, which a flush forces.
+	_ = rc.Flush()
+	h := w.Header() // relayWriter's header map changes when the response starts
+	for k, v := range res.Trailer {
+		if len(res.Trailer) != announced {
+			k = http.TrailerPrefix + k
+		}
+		h[k] = v
+	}
+}
+
 // forward writes the upstream's response to the client.
 func (x *exchange) forward(a attemptResult) {
 	res, w := a.res, x.w
@@ -655,22 +690,11 @@ func (x *exchange) forward(a attemptResult) {
 	// The trailers-only form of a gRPC response ends with its headers.
 	trailersOnly := x.grpc && res.Header.Get("Grpc-Status") != ""
 
-	h := w.Header()
-	addHeaders(h, res.Header)
-	if _, ok := h["Content-Type"]; !ok {
-		h["Content-Type"] = nil // don't let the server guess one
-	}
 	announced := len(res.Trailer)
-	for k := range res.Trailer {
-		h.Add("Trailer", k)
-	}
 	// HTTP/1.1 carries trailers only after a chunked body, while an HTTP/2
 	// upstream may announce both them and a length.
 	chunk := announced > 0 && x.r.ProtoMajor == 1 && x.r.Method != http.MethodHead
-	if chunk {
-		h.Del("Content-Length")
-	}
-	w.WriteHeader(res.StatusCode)
+	writeHeader(w, res, chunk)
 
 	flush := !trailersOnly && (x.grpc || sse || chunk || res.ContentLength < 0)
 	if flush {
@@ -701,16 +725,7 @@ func (x *exchange) forward(a attemptResult) {
 		}
 	}
 
-	if len(res.Trailer) > 0 {
-		// Trailers need a chunked response, which a flush forces.
-		_ = x.rc.Flush()
-		for k, v := range res.Trailer {
-			if len(res.Trailer) != announced {
-				k = http.TrailerPrefix + k
-			}
-			h[k] = v
-		}
-	}
+	writeTrailer(w, x.rc, res, announced)
 	if x.grpc {
 		v := res.Trailer.Get("Grpc-Status")
 		if status, ok := parseStatus(v); ok {

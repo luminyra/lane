@@ -505,19 +505,8 @@ var copyBuffers conc.BufferPool
 func CopyResponse(w http.ResponseWriter, a *Attempt) error {
 	res := a.Response
 	removeHopByHop(res.Header)
-	h := w.Header()
-	addHeaders(h, res.Header)
-	if _, ok := h["Content-Type"]; !ok {
-		h["Content-Type"] = nil // don't let the server guess one
-	}
 	announced := len(res.Trailer)
-	for k := range res.Trailer {
-		h.Add("Trailer", k)
-	}
-	if len(res.Trailer) > 0 {
-		h.Del("Content-Length") // trailers need a chunked response
-	}
-	w.WriteHeader(res.StatusCode)
+	writeHeader(w, res, announced > 0)
 	flush := isEventStream(res.Header) || res.ContentLength < 0
 	rc := http.NewResponseController(w)
 	buf := copyBuffers.Get(copyBufferSize)
@@ -539,16 +528,7 @@ func CopyResponse(w http.ResponseWriter, a *Attempt) error {
 			return rerr
 		}
 	}
-	if len(res.Trailer) > 0 {
-		_ = rc.Flush()
-		h = w.Header() // the header map changes when the response starts
-		for k, v := range res.Trailer {
-			if len(res.Trailer) != announced {
-				k = http.TrailerPrefix + k
-			}
-			h[k] = v
-		}
-	}
+	writeTrailer(w, rc, res, announced)
 	return nil
 }
 
