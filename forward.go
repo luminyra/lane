@@ -387,7 +387,7 @@ func (x *exchange) run() {
 				if x.obs != nil {
 					x.obs.result.Retries, x.obs.result.RetryCause = retries, cause
 				}
-				if !x.pause(rule.backoff, retries) {
+				if !pause(x.ctx, rule.backoff, retries) {
 					x.fail(x.ended())
 					return
 				}
@@ -419,18 +419,6 @@ func (x *exchange) ended() *proxyError {
 		}
 	}
 	return errCanceled
-}
-
-// pause waits before a retry, and reports false if the exchange ended.
-func (x *exchange) pause(base time.Duration, retry int) bool {
-	timer := time.NewTimer(retryDelay(base, retry))
-	defer timer.Stop()
-	select {
-	case <-timer.C:
-		return true
-	case <-x.ctx.Done():
-		return false
-	}
 }
 
 func (x *exchange) discard(a attemptResult) {

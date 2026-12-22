@@ -611,8 +611,7 @@ func TestErrorPrefixTimeout(t *testing.T) {
 func TestLargeBackoff(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	f := Forwarder{Backoff: 1 << 62}
-	if f.pause(ctx, 32) {
+	if pause(ctx, 1<<62, 32) {
 		t.Fatal("retry after cancellation")
 	}
 }

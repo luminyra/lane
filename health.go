@@ -13,6 +13,8 @@ import (
 	"net/http"
 	"net/url"
 	"time"
+
+	"github.com/luminyra/resil"
 )
 
 const (
@@ -56,12 +58,8 @@ func (c *cluster) check(e *endpoint) {
 				}
 			}
 			// Spread the checks of many endpoints and proxies.
-			timer := time.NewTimer(interval - rand.N(interval/10+1))
-			select {
-			case <-ctx.Done():
-				timer.Stop()
+			if !resil.Sleep(ctx, interval-rand.N(interval/10+1)) {
 				return
-			case <-timer.C:
 			}
 		}
 	})

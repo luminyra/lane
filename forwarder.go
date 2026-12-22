@@ -237,7 +237,7 @@ func (f *Forwarder) Forward(w http.ResponseWriter, r *http.Request, plan Plan) (
 			switch {
 			case n > attempts, f.Budget != nil && !f.Budget.Withdraw():
 				return last, ErrUnanswered
-			case !f.pause(ctx, n-1):
+			case !pause(ctx, f.Backoff, n-1):
 				return last, context.Cause(ctx)
 			}
 		}
@@ -264,22 +264,6 @@ func (f *Forwarder) Forward(w http.ResponseWriter, r *http.Request, plan Plan) (
 		case a.Verdict != Retry:
 			return a, ErrUnanswered
 		}
-	}
-}
-
-// pause waits before retry number retry, and reports false if the client
-// left.
-func (f *Forwarder) pause(ctx context.Context, retry int) bool {
-	if f.Backoff <= 0 {
-		return true
-	}
-	timer := time.NewTimer(retryDelay(f.Backoff, retry))
-	defer timer.Stop()
-	select {
-	case <-timer.C:
-		return true
-	case <-ctx.Done():
-		return false
 	}
 }
 
@@ -575,6 +559,12 @@ func CopyResponse(w http.ResponseWriter, a *Attempt) error {
 // the longest Duration.
 func RetryAfter(h http.Header, now time.Time) (d time.Duration, ok bool) {
 	return resil.ParseRetryAfter(h.Get("Retry-After"), now)
+}
+
+// pause waits before retry number retry, and reports false if ctx ended
+// first. Without a backoff there is no wait.
+func pause(ctx context.Context, backoff time.Duration, retry int) bool {
+	return backoff <= 0 || resil.Sleep(ctx, retryDelay(backoff, retry))
 }
 
 // retryDelay returns the jittered wait before retry number retry: half to all
