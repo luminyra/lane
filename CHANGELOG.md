@@ -6,6 +6,14 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.7.2] - 2026-12-23
+
+Released as `v0.7.2`.
+
+### Changed
+
+- The proxy and `Forwarder` share their retry wait and the code that writes response headers and trailers. No behavior change.
+
 ## [0.7.1] - 2026-12-20
 
 Released as `v0.7.1`.
