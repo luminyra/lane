@@ -6,6 +6,14 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.7.3] - 2026-12-29
+
+Released as `v0.7.3`.
+
+### Dependencies
+
+- [`lane`](https://github.com/luminyra/lane/compare/v0.7.2...v0.7.3) updates its Go module dependencies, including `conc v0.6.0`, `disc v0.6.0`, `resil v0.8.1`, `trans v0.8.1`.
+
 ## [0.7.2] - 2026-12-23
 
 Released as `v0.7.2`.
