@@ -17,6 +17,7 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Security
 
 - Clients that send their request body slowly, or that set a short deadline of their own, no longer count as failures of the endpoint in outlier detection and `peak_ewma`.
+- A client's header that has `_` for `-` in the name of a forwarding header, or of one that the route's `request_headers` sets or removes, is dropped like the header itself.
 
 ## [0.7.3] - 2026-12-29
 

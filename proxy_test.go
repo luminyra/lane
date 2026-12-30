@@ -87,7 +87,7 @@ func TestTrustedProxy(t *testing.T) {
 
 func TestUntrustedClientHeaders(t *testing.T) {
 	spoofed := []string{"X-Forwarded-Prefix", "X-Forwarded-Port", "X-Forwarded-Ssl", "X-Forwarded-Client-Cert",
-		"True-Client-Ip", "Cf-Connecting-Ip", "X-Real-Ip", "Forwarded"}
+		"True-Client-Ip", "Cf-Connecting-Ip", "X-Real-Ip", "Forwarded", "X_forwarded_for", "X_Real_Ip", "X-Forwarded_Proto"}
 	up := backend(t, func(w http.ResponseWriter, r *http.Request) {
 		for _, h := range spoofed {
 			if v := r.Header.Get(h); v != "" {
@@ -484,3 +484,21 @@ func TestBodyErrors(t *testing.T) {
 type errReader struct{}
 
 func (errReader) Read([]byte) (int, error) { return 0, errors.New("broken client") }
+
+// A backend that takes '_' for '-' cannot tell a client's X_Role from the
+// X-Role that the route sets.
+func TestHeaderRulesUnderscore(t *testing.T) {
+	up := backend(t, func(w http.ResponseWriter, r *http.Request) { _ = r.Header.Write(w) })
+	cfg := simple(cluster1("a", HTTP1, addr(up)))
+	cfg.Routes[0].RequestHeaders = HeaderRules{Set: map[string]string{"X-Role": "set"}, Remove: []string{"X-Internal", "X_own"}}
+	req := request(t, "GET", front(t, newProxy(t, Options{}, cfg)).URL, nil)
+	for _, name := range []string{"X_Role", "X_internal", "X_own", "X_other"} {
+		req.Header[name] = []string{"client " + name}
+	}
+	_, body := do(t, client(t, HTTP1), req)
+	if strings.Count(body, "client ") != 1 {
+		t.Error(body)
+	}
+	contains(t, body, "client X_other")
+	contains(t, body, "X-Role: set")
+}

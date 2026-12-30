@@ -417,6 +417,7 @@ func (x *exchange) run() {
 		}
 	}
 	header := x.p.outboundHeader(r, x.upgrade)
+	x.rt.requestOp.disguised(header)
 	x.rt.requestOp.apply(header)
 	x.trace = httptrace.ClientTrace{
 		GotConn:        func(httptrace.GotConnInfo) { x.gotConn.Store(true) },

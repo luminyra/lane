@@ -79,6 +79,29 @@ func compileHeaders(h HeaderRules) *headerOp {
 	return op
 }
 
+// dashed returns the canonical name that a header has for a server that takes
+// '_' for '-', as those that hand headers on as environment variables do.
+func dashed(name string) string {
+	if strings.IndexByte(name, '_') < 0 {
+		return name
+	}
+	return http.CanonicalHeaderKey(strings.ReplaceAll(name, "_", "-"))
+}
+
+// disguised deletes the headers of a request that such a server could not tell
+// from those that op removes or sets.
+func (op *headerOp) disguised(h http.Header) {
+	if op == nil {
+		return
+	}
+	for name := range h {
+		if d := dashed(name); d != name &&
+			(slices.Contains(op.remove, d) || slices.ContainsFunc(op.set, func(v headerValue) bool { return v.name == d })) {
+			delete(h, name)
+		}
+	}
+}
+
 func (op *headerOp) apply(h http.Header) {
 	if op == nil {
 		return
@@ -198,7 +221,7 @@ func (p *Proxy) outboundHeader(r *http.Request, upgrade string) http.Header {
 	believe := trusted(p.opts.TrustedProxies, ip)
 	if !believe {
 		for name := range out {
-			if spoofable(name) {
+			if spoofable(dashed(name)) {
 				delete(out, name)
 			}
 		}
