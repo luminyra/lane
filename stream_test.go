@@ -67,7 +67,7 @@ func TestEarlyResponse(t *testing.T) {
 }
 
 // A client that stops sending must neither hide an upstream's reset nor hold
-// off a time limit.
+// off a time limit, which passes on its account.
 func TestHTTP1ClientIdle(t *testing.T) {
 	reset := addr(backend(t, func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) }))
 	silent := addr(backend(t, func(w http.ResponseWriter, r *http.Request) {
@@ -85,12 +85,12 @@ func TestHTTP1ClientIdle(t *testing.T) {
 		status    int
 	}{
 		{"reset over h2c", H2C, reset, func(*Route) {}, 502},
-		{"total timeout", HTTP1, silent, func(r *Route) { r.Timeout = 100 * time.Millisecond }, 504},
-		{"total timeout over h2c", H2C, silent, func(r *Route) { r.Timeout = 100 * time.Millisecond }, 504},
-		{"header timeout", HTTP1, silent, func(r *Route) { r.ResponseHeaderTimeout = 100 * time.Millisecond }, 504},
+		{"total timeout", HTTP1, silent, func(r *Route) { r.Timeout = 100 * time.Millisecond }, 408},
+		{"total timeout over h2c", H2C, silent, func(r *Route) { r.Timeout = 100 * time.Millisecond }, 408},
+		{"header timeout", HTTP1, silent, func(r *Route) { r.ResponseHeaderTimeout = 100 * time.Millisecond }, 408},
 		{"per try timeout", HTTP1, silent, func(r *Route) {
 			r.Retry = &RetryPolicy{PerTryTimeout: 100 * time.Millisecond, AllowNonIdempotent: true}
-		}, 504},
+		}, 408},
 	} {
 		cfg := simple(cluster1("a", tc.proto, tc.up))
 		tc.configure(&cfg.Routes[0])
@@ -131,7 +131,7 @@ func TestHTTP2ClientIdle(t *testing.T) {
 		t.Fatal(err)
 	}
 	res.Body.Close()
-	if res.StatusCode != 504 {
+	if res.StatusCode != 408 {
 		t.Error(res.Status)
 	}
 }

@@ -26,6 +26,7 @@ type requestBody struct {
 	cond          sync.Cond
 	src           io.ReadCloser
 	touch         func() // called when bytes move
+	client        *clientWait
 	limit         int
 	record        bool // keeping bytes for another attempt
 	interruptible bool // closing src ends a blocked read
@@ -152,7 +153,9 @@ func (a *bodyAttempt) Read(p []byte) (int, error) {
 func (b *requestBody) direct(p []byte) (int, error) {
 	b.reading, b.started = true, true
 	b.mu.Unlock()
+	b.client.begin()
 	n, err := b.src.Read(p)
+	b.client.end()
 	b.mu.Lock()
 	b.done(n, err)
 	return n, err
@@ -161,7 +164,9 @@ func (b *requestBody) direct(p []byte) (int, error) {
 // pump reads the client once into the buffer.
 func (b *requestBody) pump(size int) {
 	chunk := make([]byte, size)
+	b.client.begin()
 	n, err := b.src.Read(chunk)
+	b.client.end()
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.buf = append(b.buf, chunk[:n]...)

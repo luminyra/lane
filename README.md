@@ -319,6 +319,16 @@ Without a `retry` section nothing is retried. With one:
 
 All but the connect timeout are off by default. A `grpc-timeout` sent by the client is also enforced. A gRPC server may send its response headers only with its first message, so header timeouts suit unary methods. These limits end the upstream exchange; a client that reads too slowly is the server's to bound.
 
+A `timeout` or header limit that passes while the proxy waits for more of the request body, or after the client took more than half of it to send the body, is the client's: it gets 408, and neither outlier detection nor `peak_ewma` holds it against the endpoint. The same goes for a 504 or `DEADLINE_EXCEEDED` in answer to a request whose client set its own limit with `grpc-timeout` or `connect-timeout-ms`. Middleware that judges the upstream itself, such as a circuit breaker, learns of such ends from `WithOutcome`:
+
+```go
+ctx, outcome := lane.WithOutcome(r.Context())
+next.ServeHTTP(w, r.WithContext(ctx))
+if outcome.Inconclusive() {
+	permit.Ignore() // says nothing about the upstream
+}
+```
+
 ### Errors
 
 Errors the proxy makes are `application/problem+json`, or for gRPC a trailers-only response with `grpc-status` and `grpc-message`:
@@ -329,6 +339,7 @@ Errors the proxy makes are `application/problem+json`, or for gRPC a trailers-on
 | No configuration, no healthy endpoint, `max_requests` | 503 | `UNAVAILABLE` |
 | Cannot connect, TLS, reset, invalid response | 502 | `UNAVAILABLE` |
 | Time limit | 504 | `DEADLINE_EXCEEDED` |
+| Time limit used up by a slow request body | 408 | `DEADLINE_EXCEEDED` |
 
 Their messages are English. `Options.ErrorMessage` chooses another, such as by `Accept-Language`, from a reason such as `NO_ROUTE` or `UPSTREAM_TIMEOUT`; `ErrorMessages` lists the reasons with their English text. Status and code stay.
 
@@ -385,6 +396,8 @@ lane was 2–5% slower in the parallel runs and 2% faster in the serial one: rou
 | `Endpoint`, `Discovery`, `LoadBalancing`, `HealthCheck`, `Outlier`, `RetryBudget`, `Connection` | Parts of a cluster |
 | `Protocol`, `Policy`, `HealthCheckType` | `HTTP1`, `H2`, `H2C`; balancing policies; `HTTPCheck`, `GRPCCheck` |
 | `Observer`, `Result`, `ErrorKind` | What happened to each request |
+| `WithOutcome`, `Outcome` | Tells middleware whether a request says anything about the upstream |
+| `ClientDeadline` | The time limit that a request's client set |
 | `Status`, `ClusterStatus`, `EndpointStatus` | Introspection |
 | `ErrClosed` | `Apply` after `Close` |
 | `Forwarder`, `Forwarder.Forward` | Attempts to upstreams the caller chooses, with failover before the first byte |

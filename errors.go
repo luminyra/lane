@@ -68,6 +68,7 @@ var (
 	errUpgrade    = newProxyError(BadRequest, "INVALID_UPGRADE", http.StatusBadRequest, trans.InvalidArgument, "the upgrade protocol is invalid")
 	errBody       = newProxyError(BadRequest, "UNREADABLE_BODY", http.StatusBadRequest, trans.InvalidArgument, "the request body could not be read")
 	errTooLarge   = newProxyError(BadRequest, "BODY_TOO_LARGE", http.StatusRequestEntityTooLarge, trans.ResourceExhausted, "the request body is too large")
+	errSlowBody   = newProxyError(BadRequest, "SLOW_BODY", http.StatusRequestTimeout, trans.DeadlineExceeded, "the request body did not arrive in time")
 	errNoUpstream = newProxyError(NoUpstream, "NO_HEALTHY_UPSTREAM", http.StatusServiceUnavailable, trans.Unavailable, "no healthy upstream")
 	errOverflow   = newProxyError(Overflow, "OVERFLOW", http.StatusServiceUnavailable, trans.Unavailable, "too many requests in flight")
 	errCanceled   = newProxyError(Canceled, "CANCELED", 499, trans.Canceled, "the client canceled the request")

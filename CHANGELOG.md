@@ -6,6 +6,18 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- `WithOutcome` tells the middleware of a route whether the way a request ended says anything about the upstream, so that a circuit breaker can leave out what the client caused. `ClientDeadline` returns the time limit that a client set with `Grpc-Timeout` or `Connect-Timeout-Ms`.
+
+### Changed
+
+- A `timeout`, `response_header_timeout` or `per_try_timeout` that a slow request body used up is answered with 408 `SLOW_BODY` instead of 504 `UPSTREAM_TIMEOUT`, is not retried and is reported as `BadRequest`. Add the reason to the translations of `Options.ErrorMessage`.
+
+### Security
+
+- Clients that send their request body slowly, or that set a short deadline of their own, no longer count as failures of the endpoint in outlier detection and `peak_ewma`.
+
 ## [0.7.3] - 2026-12-29
 
 Released as `v0.7.3`.

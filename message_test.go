@@ -30,7 +30,7 @@ func TestErrorMessage(t *testing.T) {
 	if got := res.Header.Get("Grpc-Message"); got != "nicht gefunden: NO_ROUTE" || res.Header.Get("Grpc-Status") != "12" {
 		t.Fatal(got, res.Header)
 	}
-	if len(ErrorMessages()) != 16 {
+	if len(ErrorMessages()) != 17 {
 		t.Fatal(ErrorMessages())
 	}
 }
