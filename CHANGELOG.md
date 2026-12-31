@@ -6,6 +6,10 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-31
+
+Released as `v0.8.0`.
+
 ### Added
 
 - `WithOutcome` tells the middleware of a route whether the way a request ended says anything about the upstream, so that a circuit breaker can leave out what the client caused. `ClientDeadline` returns the time limit that a client set with `Grpc-Timeout` or `Connect-Timeout-Ms`.
