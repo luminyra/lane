@@ -6,6 +6,24 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.8.1] - 2027-01-01
+
+Released as `v0.8.1`.
+
+### Changed
+
+- A request whose method, host or announced trailer name is invalid is answered with 400 `INVALID_REQUEST`, and one whose headers are larger than an HTTP/2 upstream accepts with 431 `HEADERS_TOO_LARGE`, instead of 502. Both are reported as `BadRequest`. Add the reasons to the translations of `Options.ErrorMessage`.
+- Request trailers that HTTP forbids, such as `Authorization`, are not passed on, and neither are those with the name of a forwarding header or of one that the route's `request_headers` sets or removes.
+
+### Fixed
+
+- An upstream that answers with 504 or `DEADLINE_EXCEEDED` in less than half of the time that the client allowed counts as a failure again in outlier detection and for `WithOutcome`. To notice a gRPC upstream that hangs, set `response_header_timeout`: `stream_timeout` alone also ends streams that are only quiet.
+
+### Security
+
+- A request with trailers on a route with `retry` could crash the process when an attempt failed while the body was still arriving.
+- Requests that the transport or an HTTP/2 upstream refuses for what the client sent no longer count as failures of the endpoint, nor does an upstream that breaks off, or answers with an error, after waiting for the client to send the body or to take the response.
+
 ## [0.8.0] - 2026-12-31
 
 Released as `v0.8.0`.

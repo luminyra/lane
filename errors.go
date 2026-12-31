@@ -68,6 +68,8 @@ var (
 	errUpgrade    = newProxyError(BadRequest, "INVALID_UPGRADE", http.StatusBadRequest, trans.InvalidArgument, "the upgrade protocol is invalid")
 	errBody       = newProxyError(BadRequest, "UNREADABLE_BODY", http.StatusBadRequest, trans.InvalidArgument, "the request body could not be read")
 	errTooLarge   = newProxyError(BadRequest, "BODY_TOO_LARGE", http.StatusRequestEntityTooLarge, trans.ResourceExhausted, "the request body is too large")
+	errRequest    = newProxyError(BadRequest, "INVALID_REQUEST", http.StatusBadRequest, trans.InvalidArgument, "the method, the host or a trailer name is invalid")
+	errHeaders    = newProxyError(BadRequest, "HEADERS_TOO_LARGE", http.StatusRequestHeaderFieldsTooLarge, trans.ResourceExhausted, "the request headers are too large for the upstream")
 	errSlowBody   = newProxyError(BadRequest, "SLOW_BODY", http.StatusRequestTimeout, trans.DeadlineExceeded, "the request body did not arrive in time")
 	errNoUpstream = newProxyError(NoUpstream, "NO_HEALTHY_UPSTREAM", http.StatusServiceUnavailable, trans.Unavailable, "no healthy upstream")
 	errOverflow   = newProxyError(Overflow, "OVERFLOW", http.StatusServiceUnavailable, trans.Unavailable, "too many requests in flight")
@@ -77,6 +79,7 @@ var (
 	errDial       = newProxyError(Connect, "CONNECT_FAILED", http.StatusBadGateway, trans.Unavailable, "could not connect to the upstream")
 	errTLS        = newProxyError(TLSError, "TLS_FAILED", http.StatusBadGateway, trans.Unavailable, "could not connect to the upstream securely")
 	errReset      = newProxyError(Reset, "CONNECTION_FAILED", http.StatusBadGateway, trans.Unavailable, "the upstream connection failed")
+	errGaveUp     = newProxyError(Reset, errReset.reason, errReset.status, errReset.code, errReset.message) // maybe for the client's sake
 	errProtocol   = newProxyError(ProtocolError, "INVALID_RESPONSE", http.StatusBadGateway, trans.Unavailable, "the upstream sent an invalid response")
 )
 

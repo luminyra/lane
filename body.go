@@ -3,6 +3,7 @@ package lane
 import (
 	"errors"
 	"io"
+	"net/http"
 	"sync"
 )
 
@@ -36,7 +37,8 @@ type requestBody struct {
 	closed        bool
 	gen           int // the current attempt
 	buf           []byte
-	err           error // the first error of src
+	err           error       // the first error of src
+	trailer       http.Header // of the client's request; complete once src has ended
 }
 
 // bodyAttempt is the body of one upstream request.
@@ -45,6 +47,9 @@ type bodyAttempt struct {
 	gen    int
 	off    int // position in b.buf
 	closed bool
+	// trailer holds the names of the trailers to send, and gets their values
+	// before Read reports the end.
+	trailer http.Header
 }
 
 func newRequestBody(src io.ReadCloser, limit int, touch func()) *requestBody {
@@ -54,12 +59,12 @@ func newRequestBody(src io.ReadCloser, limit int, touch func()) *requestBody {
 }
 
 // attempt returns the body for a new attempt, abandoning any earlier one.
-func (b *requestBody) attempt() *bodyAttempt {
+func (b *requestBody) attempt(trailer http.Header) *bodyAttempt {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.gen++
 	b.cond.Broadcast()
-	return &bodyAttempt{b: b, gen: b.gen}
+	return &bodyAttempt{b: b, gen: b.gen, trailer: trailer}
 }
 
 // replayable reports whether another attempt would send the whole body.
@@ -126,6 +131,16 @@ func (a *bodyAttempt) Read(p []byte) (int, error) {
 	b := a.b
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	n, err := a.read(p)
+	if err == io.EOF {
+		fillTrailer(a.trailer, b.trailer)
+	}
+	return n, err
+}
+
+// read is Read with b.mu held.
+func (a *bodyAttempt) read(p []byte) (int, error) {
+	b := a.b
 	for {
 		switch {
 		case b.closed || a.closed || a.gen != b.gen:

@@ -1,12 +1,16 @@
 package lane
 
 import (
+	"bufio"
 	"bytes"
 	"fmt"
 	"io"
+	"log/slog"
 	"math"
 	"net"
 	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
@@ -37,16 +41,22 @@ func TestClientDeadline(t *testing.T) {
 // first failure, and reports how each request ended for the middleware.
 func judged(t *testing.T, cfg Config) (url string, inconclusive chan bool, ejected func() bool) {
 	t.Helper()
+	p, inconclusive, ejected := judgedProxy(t, cfg)
+	return front(t, p).URL, inconclusive, ejected
+}
+
+func judgedProxy(t *testing.T, cfg Config) (p *Proxy, inconclusive chan bool, ejected func() bool) {
+	t.Helper()
 	cfg.Clusters[0].Outlier = &Outlier{ConsecutiveFailures: 1, MaxEjectedFraction: 1}
 	inconclusive = make(chan bool, 1)
-	p := newProxy(t, Options{Wrap: func(_ Route, next http.Handler) (http.Handler, error) {
+	p = newProxy(t, Options{Wrap: func(_ Route, next http.Handler) (http.Handler, error) {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			ctx, o := WithOutcome(r.Context())
 			defer func() { inconclusive <- o.Inconclusive() }()
 			next.ServeHTTP(w, r.WithContext(ctx))
 		}), nil
 	}}, cfg)
-	return front(t, p).URL, inconclusive, func() bool {
+	return p, inconclusive, func() bool {
 		return slices.ContainsFunc(p.Status().Clusters[0].Endpoints, func(e EndpointStatus) bool { return e.Ejected })
 	}
 }
@@ -161,6 +171,10 @@ func TestOutcome(t *testing.T) {
 			grpcReply(w, "", 4)
 		case "/m4":
 			grpcReply(w, "m", 4)
+		case "/late":
+			_ = http.NewResponseController(w).Flush()
+			time.Sleep(time.Second * 7 / 10)
+			grpcReply(w, "m", 4)
 		case "/m14":
 			grpcReply(w, "m", 14)
 		case "/break":
@@ -195,11 +209,16 @@ func TestOutcome(t *testing.T) {
 		{"upstream stalls", "/stall", func(r *Route) { r.Timeout = 4 * short }, nil, false},
 		{"client's gRPC limit", "/hang", nil, []string{"Content-Type", "application/grpc", "Grpc-Timeout", "1n"}, true},
 		{"stream limit", "/watch", func(r *Route) { r.StreamTimeout = short }, []string{"Content-Type", "application/grpc"}, true},
-		{"upstream at the client's limit", "/4", nil, []string{"Content-Type", "application/grpc", "Grpc-Timeout", "1S"}, true},
-		{"the same in trailers", "/m4", nil, []string{"Content-Type", "application/grpc", "Grpc-Timeout", "1S"}, true},
+		{"stream without a response", "/hang", func(r *Route) { r.StreamTimeout = short }, []string{"Content-Type", "application/grpc", "Grpc-Timeout", "1H"}, true},
+		{"the same with a limit for it", "/hang", func(r *Route) { r.ResponseHeaderTimeout = short }, []string{"Content-Type", "application/grpc", "Grpc-Timeout", "1H"}, false},
+		{"upstream at the client's limit", "/4", nil, []string{"Content-Type", "application/grpc", "Grpc-Timeout", "1n"}, true},
+		{"in trailers at the client's limit", "/late", nil, []string{"Content-Type", "application/grpc", "Grpc-Timeout", "1S"}, true},
 		{"upstream's own limit", "/4", nil, []string{"Content-Type", "application/grpc"}, false},
 		{"failure within the client's limit", "/m14", nil, []string{"Content-Type", "application/grpc", "Grpc-Timeout", "1S"}, false},
-		{"Connect", "/504", nil, []string{"Connect-Timeout-Ms", "1"}, true},
+		{"Connect", "/504", nil, []string{"Connect-Timeout-Ms", "0"}, true},
+		{"upstream's limit, long before the client's", "/4", nil, []string{"Content-Type", "application/grpc", "Grpc-Timeout", "1H"}, false},
+		{"the same in trailers", "/m4", nil, []string{"Content-Type", "application/grpc", "Grpc-Timeout", "1H"}, false},
+		{"504 long before it", "/504", nil, []string{"Connect-Timeout-Ms", "3600000"}, false},
 		{"504", "/504", nil, nil, false},
 		{"broken off at the client's limit", "/break", nil, []string{"Connect-Timeout-Ms", "1"}, true},
 		{"broken off before it", "/break", nil, []string{"Connect-Timeout-Ms", "60000"}, false},
@@ -227,6 +246,246 @@ func TestOutcome(t *testing.T) {
 				t.Error("the endpoint was ejected")
 			}
 		})
+	}
+}
+
+// raw sends an HTTP/1.1 request as it is written and returns the status.
+func raw(t *testing.T, url, text string) int {
+	t.Helper()
+	conn, err := net.Dial("tcp", strings.TrimPrefix(url, "http://"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	_, _ = io.WriteString(conn, strings.ReplaceAll(text, "\n", "\r\n"))
+	res, err := http.ReadResponse(bufio.NewReader(conn), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	return res.StatusCode
+}
+
+// What the transports or the upstream refuse for the client's sake is not
+// held against the endpoint.
+func TestUnusableRequest(t *testing.T) {
+	s := httptest.NewUnstartedServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { _, _ = io.Copy(io.Discard, r.Body) }))
+	s.Config.Protocols = protocols(HTTP1, H2C)
+	s.Config.MaxHeaderBytes = 32 << 10
+	s.Config.ErrorLog = slog.NewLogLogger(slog.DiscardHandler, slog.LevelError)
+	s.Start()
+	t.Cleanup(s.Close)
+	const chunked = "POST / HTTP/1.1\nHost: a\nConnection: close\nTransfer-Encoding: chunked\n"
+	// The server passes these on from an HTTP/2 client, but Go's sends none.
+	h2 := func(set func(*http.Request)) func(*testing.T, *Proxy) int {
+		return func(_ *testing.T, p *Proxy) int {
+			r := httptest.NewRequest("POST", "/", strings.NewReader("x"))
+			set(r)
+			w := newRecorder()
+			p.ServeHTTP(w, r)
+			return w.Code
+		}
+	}
+	for _, tc := range []struct {
+		name string
+		send func(*testing.T, *Proxy) int
+		want map[Protocol]int
+	}{
+		{"trailer name", func(t *testing.T, p *Proxy) int { return raw(t, front(t, p).URL, chunked+"Trailer: a b\n\n0\n\n") }, map[Protocol]int{HTTP1: 400, H2C: 400}},
+		{"trailer that HTTP/2 forbids", func(t *testing.T, p *Proxy) int {
+			return raw(t, front(t, p).URL, chunked+"Trailer: Authorization, X-A\n\n0\nAuthorization: b\nIf-Match: c\nX-A: d\n\n")
+		}, map[Protocol]int{HTTP1: 200, H2C: 200}},
+		{"method", h2(func(r *http.Request) { r.Method = "G,T" }), map[Protocol]int{HTTP1: 400, H2C: 400}},
+		{"host", h2(func(r *http.Request) { r.Host = "a b" }), map[Protocol]int{HTTP1: 400, H2C: 400}},
+		{"host in other letters", h2(func(r *http.Request) { r.Host = "\xffa" }), map[Protocol]int{HTTP1: 400, H2C: 400}},
+		{"large headers", func(t *testing.T, p *Proxy) int {
+			res, _ := get(t, front(t, p).URL, "X-Large", strings.Repeat("x", 200<<10))
+			return res.StatusCode
+		}, map[Protocol]int{HTTP1: 431, H2C: 431}},
+	} {
+		for proto, want := range tc.want {
+			t.Run(fmt.Sprint(tc.name, " ", proto), func(t *testing.T) {
+				p, inconclusive, ejected := judgedProxy(t, simple(cluster1("a", proto, addr(s))))
+				got := tc.send(t, p)
+				if want == 431 && proto == H2C && got == 502 {
+					want = 502 // the upstream had not told its limit yet
+				}
+				if got != want {
+					t.Errorf("status %d", got)
+				}
+				if got := <-inconclusive; !got && want != 200 && proto == H2C {
+					t.Error("held against the upstream")
+				}
+				if ejected() {
+					t.Error("the endpoint was ejected")
+				}
+			})
+		}
+	}
+}
+
+func TestOversized(t *testing.T) {
+	many := http.Header{}
+	for i := range 101 {
+		many.Set(fmt.Sprint("X-", i), "")
+	}
+	for _, tc := range []struct {
+		path string
+		h    http.Header
+		want bool
+	}{
+		{"/", http.Header{"A": {"b"}}, false},
+		{"/", http.Header{"A": {strings.Repeat("b", 9<<10)}}, true},
+		{"/" + strings.Repeat("a", 9<<10), nil, true},
+		{"/", many, true},
+	} {
+		if got := oversized(&url.URL{Path: tc.path}, tc.h); got != tc.want {
+			t.Errorf("%.20s, %d headers: %v", tc.path, len(tc.h), got)
+		}
+	}
+}
+
+// lateTrailer is a body whose server writes the trailers while the proxy makes
+// other attempts.
+type lateTrailer struct {
+	trailer http.Header
+	sent    bool
+}
+
+func (b *lateTrailer) Read(p []byte) (int, error) {
+	if !b.sent {
+		b.sent = true
+		return copy(p, "x"), nil
+	}
+	for start := time.Now(); time.Since(start) < 300*time.Millisecond; {
+		b.trailer["X-Sum"] = []string{"1"}
+	}
+	return 0, io.EOF
+}
+
+func (*lateTrailer) Close() error { return nil }
+
+func TestRetryWhileTrailersArrive(t *testing.T) {
+	up := backend(t, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusServiceUnavailable) })
+	cfg := simple(cluster1("a", H2C, addr(up)))
+	cfg.Routes[0].Retry = &RetryPolicy{Attempts: 5, Backoff: 1}
+	results := make(chan Result, 1)
+	p := newProxy(t, Options{Observer: observer(results)}, cfg)
+	r := httptest.NewRequest("PUT", "/", nil)
+	r.Trailer = http.Header{"X-Sum": nil}
+	r.Body, r.ContentLength = &lateTrailer{trailer: r.Trailer}, -1
+	p.ServeHTTP(newRecorder(), r)
+	if got := <-results; got.Retries == 0 {
+		t.Errorf("no retry: %+v", got)
+	}
+}
+
+// One that limits each write gives up on a client that read well before.
+func TestUpstreamGivesUpOnPausedClient(t *testing.T) {
+	t.Parallel()
+	up := backend(t, func(w http.ResponseWriter, _ *http.Request) {
+		rc := http.NewResponseController(w)
+		for {
+			_ = rc.SetWriteDeadline(time.Now().Add(stallTime * 3 / 2))
+			if _, err := w.Write(make([]byte, 1<<20)); err != nil {
+				panic(http.ErrAbortHandler)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	})
+	for _, proto := range []Protocol{HTTP1, H2C} {
+		t.Run(fmt.Sprint(proto), func(t *testing.T) {
+			t.Parallel()
+			url, inconclusive, ejected := judged(t, simple(cluster1("a", proto, addr(up))))
+			res, err := client(t, H2C).Do(request(t, "GET", url, nil))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer res.Body.Close()
+			for start := time.Now(); time.Since(start) < 4*stallTime; {
+				if _, err := io.CopyN(io.Discard, res.Body, 1<<20); err != nil {
+					t.Fatal(err)
+				}
+			}
+			time.Sleep(stallTime * 5 / 2)
+			_, _ = io.Copy(io.Discard, res.Body)
+			if !<-inconclusive || ejected() {
+				t.Error("held against the endpoint")
+			}
+		})
+	}
+}
+
+// An upstream that gives up on a client that sends nothing did not fail.
+func TestUpstreamGivesUpOnClient(t *testing.T) {
+	s := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/broken" {
+			panic(http.ErrAbortHandler)
+		}
+		if r.URL.Path == "/download" {
+			for {
+				if _, err := w.Write(make([]byte, 1<<20)); err != nil {
+					panic(http.ErrAbortHandler)
+				}
+			}
+		}
+		if _, err := io.Copy(io.Discard, r.Body); err != nil {
+			if r.URL.Path == "/500" {
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
+			panic(http.ErrAbortHandler)
+		}
+	}))
+	s.Config.Protocols = protocols(HTTP1, H2C)
+	s.Config.ReadTimeout = stallTime * 5 / 4
+	s.Config.WriteTimeout = stallTime * 3 / 2
+	s.Config.ErrorLog = slog.NewLogLogger(slog.DiscardHandler, slog.LevelError)
+	s.Start()
+	t.Cleanup(s.Close)
+	for _, path := range []string{"/", "/500", "/download", "/broken"} {
+		t.Run(path, func(t *testing.T) {
+			t.Parallel()
+			url, inconclusive, ejected := judged(t, simple(cluster1("a", H2C, addr(s))))
+			body, send := io.Pipe()
+			defer send.Close()
+			go func() { _, _ = send.Write([]byte("x")) }()
+			res, err := client(t, H2C).Do(request(t, "POST", url+path, body))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if path == "/download" {
+				time.Sleep(2 * stallTime)
+				_, _ = io.Copy(io.Discard, res.Body)
+			}
+			got, client := <-inconclusive, path != "/broken"
+			res.Body.Close()
+			if got != client || ejected() == client {
+				t.Errorf("status %d, inconclusive = %v, ejected = %v", res.StatusCode, got, ejected())
+			}
+		})
+	}
+}
+
+// The upstream gets the trailers that the client announced, except for those
+// that are for a proxy to say.
+func TestRequestTrailers(t *testing.T) {
+	got := make(chan http.Header, 1)
+	up := backend(t, func(_ http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		got <- r.Trailer
+	})
+	for _, proto := range []Protocol{HTTP1, H2C} {
+		cfg := simple(cluster1("a", proto, addr(up)))
+		cfg.Routes[0].RequestHeaders = HeaderRules{Set: map[string]string{"X-User": "u"}}
+		url := front(t, newProxy(t, Options{}, cfg)).URL
+		if code := raw(t, url, "POST / HTTP/1.1\nHost: a\nConnection: close\nTransfer-Encoding: chunked\n"+
+			"Trailer: X-Sum, X-Real-Ip, X_User\n\n1\nx\n0\nX-Sum: 1\nX-Real-Ip: 9.9.9.9\nX_User: other\nX-Late: 2\n\n"); code != 200 {
+			t.Error(code)
+		}
+		if h := <-got; h.Get("X-Sum") != "1" || h.Get("X-Real-Ip")+h.Get("X_User")+h.Get("X-Late") != "" {
+			t.Errorf("%v: %v", proto, h)
+		}
 	}
 }
 

@@ -122,7 +122,7 @@ type exchange struct {
 	cancelAttempt context.CancelCauseFunc // of the attempt in use
 	timer, idle   *time.Timer
 	body          *requestBody
-	client        *clientWait // nil without a time limit
+	client        *clientWait
 	// streaming is set for gRPC, upgrades and SSE. deadline is the client's
 	// own limit, if limited. handler says that the time limit is the one of
 	// a request that a handler made, on an internal route.
@@ -132,6 +132,9 @@ type exchange struct {
 	heldUp             atomic.Bool // IdleTimeout passed while waiting for the client
 	// unbind, for an upgrade, stops the client's departure from ending ctx.
 	unbind func() bool
+
+	trailer  http.Header // the names to announce upstream
+	unjudged bool        // the response is not held against the endpoint
 
 	trace   httptrace.ClientTrace
 	gotConn atomic.Bool
@@ -148,7 +151,7 @@ type attemptResult struct {
 
 // serve is the handler of a route, inside its middleware.
 func (rt *route) serve(w http.ResponseWriter, r *http.Request) {
-	x := &exchange{p: rt.p, rt: rt, w: w, r: r, ctx: r.Context(), grpc: isGRPC(r.Header), obs: observationOf(r.Context())}
+	x := &exchange{p: rt.p, client: new(clientWait), rt: rt, w: w, r: r, ctx: r.Context(), grpc: isGRPC(r.Header), obs: observationOf(r.Context())}
 	if r.ProtoMajor == 1 && hasToken(r.Header["Connection"], "upgrade") {
 		if up := r.Header.Get("Upgrade"); up != "" {
 			// Forwarding h2c would let a client tunnel requests past the
@@ -161,6 +164,10 @@ func (rt *route) serve(w http.ResponseWriter, r *http.Request) {
 				x.upgrade = up
 			}
 		}
+	}
+	if !usable(r) {
+		x.fail(errRequest)
+		return
 	}
 	x.c = rt.pickCluster(r)
 	if x.obs != nil {
@@ -198,9 +205,6 @@ func (x *exchange) limit() {
 	if x.streaming {
 		limit = cfg.StreamTimeout
 	}
-	if limit > 0 || cfg.IdleTimeout > 0 || cfg.ResponseHeaderTimeout > 0 || x.rt.retry != nil && x.rt.retry.perTry > 0 {
-		x.client = new(clientWait)
-	}
 	if x.grpc {
 		if t, ok := grpcTimeout(x.r.Header.Get("Grpc-Timeout")); ok && (limit == 0 || t < limit) {
 			limit, x.handler = t, x.rt.cfg.Internal
@@ -219,8 +223,9 @@ func (x *exchange) limit() {
 		x.unbind = context.AfterFunc(x.r.Context(), func() { cancel(errCanceled) })
 	}
 	if limit > 0 {
-		// Only Timeout says something about the endpoint: the deadline of a
-		// stream is the client's business.
+		// Only Timeout says something about the endpoint. A stream may be quiet
+		// until it ends, even without headers, so that takes a
+		// ResponseHeaderTimeout.
 		cause := func() *proxyError { return x.late(0, limit) }
 		if x.streaming {
 			cause = func() *proxyError { return errExpired }
@@ -258,7 +263,7 @@ func (x *exchange) inconclusive() {
 // the upstream. A client that left is told by its context.
 func (x *exchange) judge(e *proxyError) {
 	switch {
-	case e.kind == BadRequest, e.kind == Overflow,
+	case e.kind == BadRequest, e.kind == Overflow, e == errGaveUp,
 		e == errExpired && (x.streaming && !x.handler || x.heldUp.Load()),
 		x.overdue(e.kind):
 		x.inconclusive()
@@ -271,10 +276,23 @@ func (x *exchange) overdue(kind ErrorKind) bool {
 	return kind == Reset && x.limited && time.Since(x.start) >= x.deadline
 }
 
-// clientExpired reports whether an answer says that the deadline passed, when
-// the client is who set it.
+// expiring reports whether an upstream that says now that the deadline passed
+// may mean the one that the client set. Much earlier it means a limit of its
+// own. It may take off some of the time for the way.
+func (x *exchange) expiring() bool {
+	return x.limited && time.Since(x.start) >= x.deadline/2
+}
+
+// clientExpired reports whether an answer says that the deadline passed that
+// the client set.
 func (x *exchange) clientExpired(res *http.Response) bool {
-	return x.limited && (res.StatusCode == http.StatusGatewayTimeout && !x.grpc || res.Header.Get("Grpc-Status") == deadlineExceeded)
+	return x.expiring() && (res.StatusCode == http.StatusGatewayTimeout && !x.grpc || res.Header.Get("Grpc-Status") == deadlineExceeded)
+}
+
+// gaveUp reports whether an upstream may have answered with an error because
+// the client did not go on with its body. A gRPC client need not.
+func (x *exchange) gaveUp(res *http.Response, before, elapsed time.Duration) bool {
+	return res.StatusCode >= 500 && !x.grpc && x.body != nil && !x.body.drained() && x.client.stalled(before, elapsed)
 }
 
 const deadlineExceeded = "4" // as a grpc-status
@@ -406,6 +424,12 @@ func (x *exchange) run() {
 		}
 		x.body = newRequestBody(r.Body, record, touch)
 		x.body.client = x.client
+		x.body.trailer = r.Trailer
+		// The server writes the trailers to its request once the body ends,
+		// which may be while another attempt begins. So look at them, and copy
+		// the request, before the body is read.
+		x.trailer = x.rt.requestOp.outboundTrailer(r.Trailer)
+		x.r = r.WithContext(r.Context())
 		x.body.interruptible = r.ProtoMajor >= 2
 		// An HTTP/1.1 client cannot be interrupted, so it is read on the side
 		// when something may need the transport to stop waiting for it.
@@ -529,13 +553,13 @@ func (x *exchange) attempt(ep *endpoint, header http.Header) attemptResult {
 	rt, r := x.rt, x.r
 
 	ctx := x.ctx
+	before, _ := x.client.waited()
 	limit := rt.cfg.ResponseHeaderTimeout
 	if rt.retry != nil && rt.retry.perTry > 0 && (limit == 0 || rt.retry.perTry < limit) {
 		limit = rt.retry.perTry
 	}
 	var headerTimer *time.Timer
 	if limit > 0 {
-		before, _ := x.client.waited()
 		var cancel context.CancelCauseFunc
 		ctx, cancel = context.WithCancelCause(ctx)
 		x.cancelAttempt = cancel
@@ -553,7 +577,7 @@ func (x *exchange) attempt(ep *endpoint, header http.Header) attemptResult {
 	case rt.cfg.Rewrite.EndpointHost:
 		out.Host = ""
 	}
-	out.Body, out.GetBody = nil, nil
+	out.Body, out.GetBody, out.Trailer = nil, nil, nil
 	var release func() bool
 	transport := x.c.transport
 	if x.upgrade != "" {
@@ -561,7 +585,8 @@ func (x *exchange) attempt(ep *endpoint, header http.Header) attemptResult {
 	}
 	if x.body != nil {
 		body := x.body
-		sent := body.attempt()
+		out.Trailer = maps.Clone(x.trailer)
+		sent := body.attempt(out.Trailer)
 		out.Body = sent
 		if x.cancel != nil || headerTimer != nil {
 			// The HTTP/1.1 transport does not report a canceled request
@@ -575,7 +600,7 @@ func (x *exchange) attempt(ep *endpoint, header http.Header) attemptResult {
 				if !body.replayable() {
 					return nil, errAbandoned
 				}
-				return body.attempt(), nil
+				return body.attempt(out.Trailer), nil
 			}
 		}
 	}
@@ -599,8 +624,11 @@ func (x *exchange) attempt(ep *endpoint, header http.Header) attemptResult {
 
 	if err != nil {
 		e := x.classify(ctx, err)
+		if (e == errReset || e == errProtocol) && (x.client.stalled(before, elapsed) || oversized(out.URL, header)) {
+			e = errGaveUp
+		}
 		switch {
-		case e.kind == Canceled || e.kind == BadRequest || e == errExpired || x.overdue(e.kind):
+		case e.kind == Canceled || e.kind == BadRequest || e == errExpired || e == errGaveUp || x.overdue(e.kind):
 		default:
 			x.c.record(ep, true)
 			ep.observe(elapsed, true)
@@ -609,10 +637,12 @@ func (x *exchange) attempt(ep *endpoint, header http.Header) attemptResult {
 		}
 		return attemptResult{err: e, ep: ep}
 	}
-	if x.clientExpired(res) {
+	if x.clientExpired(res) || x.gaveUp(res, before, elapsed) {
 		ep.observe(elapsed, false)
+		x.unjudged = true
 		return attemptResult{res: res, ep: ep}
 	}
+	x.unjudged = false
 	failed := res.StatusCode >= 500 && res.StatusCode != http.StatusNotImplemented
 	final := failed
 	if x.grpc {
@@ -669,6 +699,9 @@ func transportError(err error, gotConn bool) *proxyError {
 			return errTLS
 		}
 		return errDial
+	}
+	if strings.Contains(msg, "request header list larger than") {
+		return errHeaders
 	}
 	if strings.Contains(msg, "malformed") || strings.Contains(msg, "PROTOCOL_ERROR") {
 		return errProtocol
@@ -750,7 +783,7 @@ func (x *exchange) forward(a attemptResult) {
 		x.tunnel(a)
 		return
 	}
-	if x.clientExpired(res) {
+	if x.unjudged {
 		x.inconclusive()
 	}
 	removeHopByHop(res.Header)
@@ -808,7 +841,7 @@ func (x *exchange) forward(a attemptResult) {
 	if x.grpc {
 		v := res.Trailer.Get("Grpc-Status")
 		if status, ok := parseStatus(v); ok {
-			if x.limited && v == deadlineExceeded {
+			if v == deadlineExceeded && x.expiring() {
 				x.inconclusive()
 			}
 			if !trailersOnly && res.StatusCode < 500 {
@@ -830,6 +863,8 @@ func (x *exchange) broken(ep *endpoint, err error) {
 		e = errCanceled
 	case x.ctx.Err() != nil:
 		e = x.ended()
+	case x.client.stalled(0, time.Since(x.start)), x.client.paused():
+		e = errGaveUp
 	case !x.overdue(e.kind):
 		x.c.record(ep, true)
 	}

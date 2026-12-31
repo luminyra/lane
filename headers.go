@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/textproto"
+	"net/url"
 	"slices"
 	"strings"
 )
@@ -48,6 +49,74 @@ func removeHopByHop(h http.Header) {
 	}
 }
 
+// usable reports whether the transports take the method, the host and the
+// announced trailers of r. The server passes some on that they refuse, as an
+// HTTP/2 client may send them, and their errors look like the upstream's.
+func usable(r *http.Request) bool {
+	for name := range r.Trailer {
+		if !isToken(name) {
+			return false
+		}
+	}
+	return (r.Method == "" || isToken(r.Method)) && !strings.ContainsFunc(r.Host, func(c rune) bool {
+		return !alphanumeric(c) && !strings.ContainsRune("!$%&'()*+,-.:;=[]_~", c)
+	})
+}
+
+func alphanumeric(c rune) bool {
+	return 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' || '0' <= c && c <= '9'
+}
+
+// notTrailer reports whether a canonical name must not be sent as a trailer:
+// it frames, routes or authenticates a message, for which HTTP/2 servers
+// reset the stream, or only a proxy may assert it.
+func notTrailer(name string) bool {
+	switch name {
+	case "Authorization", "Cache-Control", "Content-Encoding", "Content-Length", "Content-Range", "Content-Type",
+		"Cookie", "Expect", "Host", "Max-Forwards", "Pragma", "Range", "Realm", "Www-Authenticate":
+		return true
+	}
+	return strings.HasPrefix(name, "If-") || isHopByHop(name) || spoofable(dashed(name))
+}
+
+// outboundTrailer returns the trailers to announce upstream, without values:
+// what the client announced and may send. It is nil without any.
+func (op *headerOp) outboundTrailer(in http.Header) http.Header {
+	var out http.Header
+	for name := range in {
+		if notTrailer(name) || op.owns(dashed(name)) {
+			continue
+		}
+		if out == nil {
+			out = make(http.Header, len(in))
+		}
+		out[name] = nil
+	}
+	return out
+}
+
+// fillTrailer gives the announced trailers in out the values that came.
+func fillTrailer(out, in http.Header) {
+	for name := range out {
+		out[name] = in[name]
+	}
+}
+
+// oversized reports whether a request for u with h may have more headers than
+// a server accepts. One that has not told its limit yet breaks the connection
+// off for it.
+func oversized(u *url.URL, h http.Header) bool {
+	const perField = 32 // what HTTP/2 adds
+	count, size := 0, len(u.Path)+len(u.RawQuery)
+	for name, values := range h {
+		for _, v := range values {
+			count++
+			size += len(name) + len(v) + perField
+		}
+	}
+	return count > 100 || size > 8<<10
+}
+
 // headerOp is a compiled HeaderRules.
 type headerOp struct {
 	remove   []string
@@ -88,6 +157,12 @@ func dashed(name string) string {
 	return http.CanonicalHeaderKey(strings.ReplaceAll(name, "_", "-"))
 }
 
+// owns reports whether op removes or sets the header of that canonical name.
+func (op *headerOp) owns(name string) bool {
+	return op != nil && (slices.Contains(op.remove, name) ||
+		slices.ContainsFunc(op.set, func(v headerValue) bool { return v.name == name }))
+}
+
 // disguised deletes the headers of a request that such a server could not tell
 // from those that op removes or sets.
 func (op *headerOp) disguised(h http.Header) {
@@ -95,8 +170,7 @@ func (op *headerOp) disguised(h http.Header) {
 		return
 	}
 	for name := range h {
-		if d := dashed(name); d != name &&
-			(slices.Contains(op.remove, d) || slices.ContainsFunc(op.set, func(v headerValue) bool { return v.name == d })) {
+		if d := dashed(name); d != name && op.owns(d) {
 			delete(h, name)
 		}
 	}

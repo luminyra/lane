@@ -27,7 +27,7 @@ func WithOutcome(ctx context.Context) (context.Context, *Outcome) {
 // Inconclusive reports whether the request ended in a way that says nothing
 // about the health of the upstream, so that a circuit breaker should count it
 // neither as a failure nor as a success: the client's request was unusable or
-// arrived too slowly, the client took the response too slowly, the time limit
+// arrived too slowly, also for the upstream, the client took the response too slowly, the time limit
 // of a stream or the client's own passed, or the cluster's MaxRequests refused
 // it. On an internal route the limits that the request names are those of the
 // handler that made it, which knows best whose they are, and do not count as
@@ -67,6 +67,8 @@ type clientWait struct {
 	waits int // running; the client may send and receive at once
 	since time.Time
 	total time.Duration
+	// longest is the longest wait that has ended.
+	longest time.Duration
 }
 
 func (c *clientWait) begin() {
@@ -87,7 +89,9 @@ func (c *clientWait) end() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.waits--; c.waits == 0 {
-		c.total += time.Since(c.since)
+		waited := time.Since(c.since)
+		c.total += waited
+		c.longest = max(c.longest, waited)
 	}
 }
 
@@ -102,6 +106,26 @@ func (c *clientWait) waited() (total time.Duration, now bool) {
 		return c.total + time.Since(c.since), true
 	}
 	return c.total, false
+}
+
+// stallTime is how long a client is waited for before an upstream may be
+// thought to have given up on it.
+const stallTime = time.Second
+
+// stalled reports whether an upstream that broke off after elapsed may have
+// had enough of waiting for the client, which had been waited for as long as
+// before when it began.
+func (c *clientWait) stalled(before, elapsed time.Duration) bool {
+	total, _ := c.waited()
+	return total-before >= max(stallTime, elapsed/2)
+}
+
+// paused reports whether the client once took so long that an upstream with a
+// limit for each write may have given up on it, however well it read before.
+func (c *clientWait) paused() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.longest >= stallTime
 }
 
 // heldUp reports whether the client is why a time limit passed that began when
